@@ -20,7 +20,7 @@ jobs:
       - working-directory: renderer
         run: npm run build
       - name: Fetch Node headers
-        run: npx --yes node-gyp@11 install --install-dir "${{ runner.temp }}/node-headers"
+        run: npx --yes node-gyp@11 install
       - name: Build native addon
         shell: cmd
         env:

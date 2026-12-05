@@ -9,7 +9,7 @@
     "start": "electron .",
     "dev:renderer": "npm --prefix renderer run dev",
     "build:renderer": "npm --prefix renderer run build",
-    "build:native": "cmake -S native -B native/build -A x64 -DNODE_INCLUDE_DIR=%NODE_INCLUDE_DIR% && cmake --build native/build --config Release",
+    "build:native": "node -e \"const {execSync}=require(\\\"child_process\\\");const os=require(\\\"os\\\"),p=require(\\\"path\\\"),fs=require(\\\"fs\\\");const root=p.join(os.homedir(),\\\".cache\\\",\\\"node-gyp\\\");const dirs=fs.existsSync(root)?fs.readdirSync(root).filter(d=>fs.existsSync(p.join(root,d,\\\"include\\\",\\\"node\\\",\\\"node_api.h\\\"))):[];const inc=p.join(root,dirs.sort().pop(),\\\"include\\\",\\\"node\\\");console.log(\\\"headers:\\\",inc);const d=s=>execSync(s,{stdio:\\\"inherit\\\"});d(`cmake -S native -B native/build -A x64 -DNODE_INCLUDE_DIR=${inc}`);d(\\\"cmake --build native/build --config Release\\\")\"",
     "build:client": "cmake -S native/client -B native/client/build -A x64 && cmake --build native/client/build --config Release",
     "test:core": "node core/__tests__/pipe.integration.js",
     "dist": "npm run build:renderer && npx electron-builder --win --x64 --publish never"
