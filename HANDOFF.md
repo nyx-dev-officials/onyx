@@ -212,11 +212,29 @@ npx electron-builder --win --x64 --publish never
 
 ## Why Electron, and what a lighter shell would cost
 
-Xeno is not Electron. The public Xeno reference build is a native Windows x64
-app: manual-map injector, `lua_resume` scheduler, Dear ImGui workspace rendered
-over the game's D3D11 swapchain. Other public Xeno sources are a C# WPF UI plus a
-C++ DLL over P/Invoke. Neither ships a browser engine, which is exactly why it
-feels light.
+Corrected after inspecting the shipping binary the user actually compares against
+(`C:\Users\bian\Downloads\Xeno-v1.3.65.exe`, 84.7 MB):
+
+- It is an **NSIS-3 installer in electron-builder's layout** — 7-Zip lists one
+  payload, `$PLUGINSDIR\app-64.7z` — and its version resource reads
+  `FileDescription: New Electron UI for Xeno`.
+- Payload contents: `Xeno-v1.3.65.exe` at **163,567,104 bytes** (an Electron
+  binary), `chrome_100_percent.pak`, `icudtl.dat`, `LICENSE.electron.txt`,
+  `locales\*.pak`, `vk_swiftshader.dll`, and
+  `resources\app.asar.unpacked\native\xeno-addon\build\Release\xeno.node` — a
+  native N-API addon, the same shape as `onyx_core.node`.
+- Unpacked: **451 MB, 120 files**, and it ships leftover `.obj`/`.tlog`/`.pdb`
+  build artifacts. `resources\app.asar` alone is **191 MB**.
+
+So the shipping Xeno is Electron **too**. The native-Dear-ImGui design is the
+separate public reference build (Xeno 0.2.0, `xeno.dll` + `xeno_injector.exe`,
+manual-map injector over the game's D3D11 swapchain), and the older public
+sources are C# WPF + C++ DLL. Those exist, but they are not what the user runs.
+
+Measured against it, oNyX is already the lighter Electron app: installer 77.8 MB
+vs 84.7 MB, installed 270 MB vs 451 MB, `app.asar` 340 KB vs 191 MB. The
+remaining difference in feel is Chromium's floor plus Xeno's Monaco editor, not
+our shell choice — so a framework rewrite is not a way to beat Xeno.
 
 Measured oNyX on this machine (idle, Dashboard): 4 processes, 131.7 MB working
 set, 270 MB installed, 78 MB installer. Our UI bundle is 272 KB single-file.
