@@ -1561,6 +1561,48 @@ textarea:focus-visible {
   gap: 7px;
 }
 
+.console-strip {
+  display: flex;
+  max-height: 132px;
+  flex-direction: column;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  background: rgba(5, 9, 7, 0.55);
+  padding: 7px 13px 9px;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.console-line {
+  display: flex;
+  gap: 9px;
+  min-width: 0;
+}
+
+.console-time {
+  flex: 0 0 auto;
+  color: #4f5a52;
+}
+
+.console-text {
+  color: #a9b6ac;
+  overflow-wrap: anywhere;
+}
+
+.console-error .console-text {
+  color: #ef8f80;
+}
+
+.console-warn .console-text {
+  color: #e6c27a;
+}
+
+.console-idle {
+  color: #4f5a52;
+}
+
 .editor-statusline .status-dot {
   width: 5px;
   height: 5px;

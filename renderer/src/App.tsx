@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { desktop, getEngine } from "./engine";
-import type { Client as EngineClient, LibraryScript } from "./engine/EngineAdapter";
+import type { Client as EngineClient, LibraryScript, LogEntry } from "./engine/EngineAdapter";
 
 type PageId = "dashboard" | "executor" | "library" | "clients" | "settings";
 type IconName =
@@ -505,9 +505,10 @@ type ExecutorPageProps = {
   onPreview: () => void;
   autoexec: boolean;
   onAutoexec: () => void;
+  logs: LogEntry[];
 };
 
-function ExecutorPage({ value, onChange, onSave, onPreview, autoexec, onAutoexec }: ExecutorPageProps) {
+function ExecutorPage({ value, onChange, onSave, onPreview, autoexec, onAutoexec, logs }: ExecutorPageProps) {
   const lineCount = Math.max(value.split("\n").length, 1);
   const gutterRef = useRef<HTMLDivElement>(null);
   const [caret, setCaret] = useState({ line: 1, column: 1 });
@@ -582,6 +583,20 @@ function ExecutorPage({ value, onChange, onSave, onPreview, autoexec, onAutoexec
           <div className="editor-statusline">
             <span>Ln {caret.line}, Col {caret.column}</span>
             <span><StatusDot /> Ready to run</span>
+          </div>
+          <div className="console-strip" aria-live="polite" role="log">
+            {logs.length === 0 ? (
+              <span className="console-idle">Output appears here after an attach or execute.</span>
+            ) : (
+              logs.map((entry, index) => (
+                <div className={`console-line console-${entry.level}`} key={`${entry.at}-${index}`}>
+                  <span className="console-time">
+                    {new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                  </span>
+                  <span className="console-text">{entry.text}</span>
+                </div>
+              ))
+            )}
           </div>
         </section>
 
@@ -927,6 +942,12 @@ export default function App() {
     }
   });
   const [toast, setToast] = useState("");
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const pushLog = useCallback((text: string, level: LogEntry["level"] = "info", clientId = "engine") => {
+    setLogs((prev) => [...prev.slice(-199), { clientId, level, text, at: Date.now() }]);
+  }, []);
+
+  useEffect(() => engine.subscribeLogs((entry) => pushLog(entry.text, entry.level, entry.clientId)), [engine, pushLog]);
   const [lastSync, setLastSync] = useState("just now");
   const [isRefreshing, setIsRefreshing] = useState(false);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -955,8 +976,10 @@ export default function App() {
       const result = await engine.attach();
       if (result.ok) {
         const n = result.attached ?? 0;
+        pushLog(n ? `Attached to ${n} client${n === 1 ? "" : "s"}.` : "No Roblox clients found.");
         showToast(n ? `Attached to ${n} client${n === 1 ? "" : "s"}.` : "No Roblox clients found. Open the game, then attach.");
       } else {
+        pushLog(result.error || "Attach failed.", "error");
         showToast(result.error || "Attach failed.");
       }
     } catch (err) {
@@ -1001,6 +1024,12 @@ export default function App() {
       .execute(attached.map((c) => c.clientId), editorValue)
       .catch(() => []);
     const ok = results.filter((r) => r.ok).length;
+    for (const r of results) {
+      pushLog(
+        r.ok ? `Executed on ${attached.length} client(s) in ${r.durationMs} ms.` : (r.error || "Execution failed."),
+        r.ok ? "info" : "error",
+      );
+    }
     if (ok) showToast(`Executed on ${ok} client${ok === 1 ? "" : "s"}.`);
     else showToast((results[0] && results[0].error) || "Execution failed.");
   };
@@ -1092,6 +1121,7 @@ export default function App() {
                 onChange={setEditorValue}
                 onPreview={executeDraft}
                 onSave={saveDraft}
+                logs={logs}
                 value={editorValue}
               />
             )}
