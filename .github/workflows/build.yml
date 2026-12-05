@@ -21,8 +21,9 @@ jobs:
         run: npm run build
       - name: Fetch Node headers
         run: npx --yes node-gyp@11 install --install-dir "${{ runner.temp }}/node-headers"
-      - run: npm run build:native -- -DNODE_INCLUDE_DIR="${{ runner.temp }}/node-headers/include
-ode"
+      - name: Build native addon
+        shell: cmd
+        run: npm run build:native -- -DNODE_INCLUDE_DIR=%RUNNER_TEMP%\node-headers\include\node
       - run: |
           cmake -S native/client -B native/client/build -A x64
           cmake --build native/client/build --config Release --parallel
