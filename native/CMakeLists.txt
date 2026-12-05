@@ -46,7 +46,7 @@ if(NOT NAPI_LIB OR NOT EXISTS "${NAPI_LIB}")
 endif()
 message(STATUS "onyx: N-API import library ${NAPI_LIB}")
 
-add_library(onyx_core SHARED src/onyx_core.cc)
+add_library(onyx_core SHARED src/onyx_core.cc src/win_delay_load_hook.cc)
 
 target_include_directories(onyx_core PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
@@ -62,7 +62,17 @@ target_compile_definitions(onyx_core PRIVATE
   WIN32_LEAN_AND_MEAN
 )
 
-target_link_libraries(onyx_core PRIVATE psapi advapi32 kernel32 "${NAPI_LIB}")
+target_link_libraries(onyx_core PRIVATE psapi advapi32 kernel32 delayimp "${NAPI_LIB}")
+
+# node.lib imports napi_* from a module named node.exe. The host that actually
+# loads this addon is electron.exe (or the packaged executable), so the imports
+# must be delayed and resolved against the process image by the hook in
+# src/win_delay_load_hook.cc. Without this, require() terminates Electron
+# instead of raising an error. This is the CMake equivalent of node-gyp's
+# DelayLoadDLLs/:node.exe setup.
+if(MSVC)
+  target_link_options(onyx_core PRIVATE "/DELAYLOAD:node.exe")
+endif()
 
 set_target_properties(onyx_core PROPERTIES PREFIX "" OUTPUT_NAME "onyx_core")
 if(MSVC)
