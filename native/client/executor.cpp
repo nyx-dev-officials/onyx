@@ -44,13 +44,12 @@ RunCtx* ctxOf(lua_State* L) {
   return static_cast<RunCtx*>(lua_callbacks(L)->userdata);
 }
 
-int onInterrupt(lua_State* L, int) {
+void onInterrupt(lua_State* L, int) {
   RunCtx* ctx = ctxOf(L);
   if (ctx && std::chrono::steady_clock::now() > ctx->deadline) {
     ctx->timedOut = true;
-    return 1;
+    luaL_errorL(L, "execution timed out");
   }
-  return 0;
 }
 
 void appendOut(RunCtx* ctx, const std::string& text) {
