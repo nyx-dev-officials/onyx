@@ -1,0 +1,12 @@
+node_modules/
+renderer/dist/
+release/
+native/build/
+native/client/build/
+*.node
+*.dll
+*.exe
+*.log
+.env
+.dev.vars
+.DS_Store

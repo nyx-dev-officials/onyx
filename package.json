@@ -1,0 +1,49 @@
+{
+  "name": "onyx",
+  "version": "0.1.0",
+  "private": true,
+  "description": "oNyX desktop workspace",
+  "author": "oNyX",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev:renderer": "npm --prefix renderer run dev",
+    "build:renderer": "npm --prefix renderer run build",
+    "build:native": "node-gyp rebuild --directory native",
+    "build:client": "cmake -S native/client -B native/client/build -A x64 && cmake --build native/client/build --config Release",
+    "test:core": "node core/__tests__/pipe.integration.js",
+    "dist": "npm run build:renderer && npx electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "node-addon-api": "^8.3.0",
+    "node-gyp": "^10.3.1"
+  },
+  "build": {
+    "appId": "dev.onyx.launcher",
+    "productName": "oNyX",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "core/**/*",
+      "renderer/dist/**/*",
+      "!core/__tests__/**/*",
+      "!**/node_modules/**/*"
+    ],
+    "extraResources": [
+      { "from": "native/build/Release/onyx_core.node", "to": "native/onyx_core.node" },
+      { "from": "native/client/build/Release/onyx_client.dll", "to": "native/onyx_client.dll" }
+    ],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "oNyX-Setup-${version}.exe"
+    }
+  }
+}
