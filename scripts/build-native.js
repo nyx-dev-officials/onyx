@@ -182,19 +182,134 @@ function run(command, args) {
   execFileSync(command, args, { stdio: 'inherit', cwd: root });
 }
 
+/** Electron version this project ships, from the installed dev dependency. */
+function electronTargetVersion() {
+  if (process.env.ELECTRON_TARGET) return process.env.ELECTRON_TARGET;
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(root, 'node_modules', 'electron', 'package.json'), 'utf8'),
+    );
+    return pkg.version || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Headers and import library for Electron itself.
+ *
+ * On Windows the N-API import library is runtime-specific: an addon linked
+ * against nodejs.org's node.lib loads fine in node.exe but terminates the
+ * Electron main process on require(), with no JS error to catch. Electron
+ * publishes its own headers archive and win-x64/node.lib, and that pair is what
+ * a DLL loaded by Electron must be built against.
+ */
+async function fetchElectronToolchain(version) {
+  const base = `https://electronjs.org/headers/v${version}`;
+  const cacheRoot = path.join(vendorRoot, `electron-v${version}`);
+  const headerDir = path.join(cacheRoot, 'node_headers', 'include', 'node');
+  const nodeLib = path.join(cacheRoot, 'win-x64', 'node.lib');
+
+  if (!isFile(path.join(headerDir, 'node_api.h'))) {
+    const tarball = path.join(cacheRoot, `node-v${version}-headers.tar.gz`);
+    log(`downloading Electron ${version} headers`);
+    await download(`${base}/node-v${version}-headers.tar.gz`, tarball);
+    extract(tarball, cacheRoot);
+    try {
+      fs.rmSync(tarball, { force: true });
+    } catch (_) {}
+  }
+
+  if (!isFile(nodeLib)) {
+    log(`downloading Electron ${version} win-x64/node.lib`);
+    await download(`${base}/win-x64/node.lib`, nodeLib);
+  }
+
+  if (!isFile(path.join(headerDir, 'node_api.h'))) {
+    throw new Error(`Electron ${version} headers missing node_api.h in ${headerDir}`);
+  }
+  if (!isFile(nodeLib)) {
+    throw new Error(`Electron ${version} import library missing at ${nodeLib}`);
+  }
+  return { headerDir, nodeLib };
+}
+
+/**
+ * Load the freshly built addon in the runtime that will actually load it.
+ * A wrong N-API import library fails here instead of in the installed app.
+ */
+function verifyInElectron(version) {
+  if (!version) return;
+  const exe = path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe');
+  if (!isFile(exe)) {
+    log('electron binary not present; skipping the in-Electron load check');
+    return;
+  }
+
+  const addonPath = path.join(root, 'native', 'build', 'Release', 'onyx_core.node');
+  if (!isFile(addonPath)) throw new Error(`build produced no addon at ${addonPath}`);
+
+  const probe = path.join(os.tmpdir(), `onyx-addon-probe-${process.pid}.js`);
+  fs.writeFileSync(
+    probe,
+    [
+      "const addon = require(process.argv[2]);",
+      "addon.initialize('');",
+      "if (typeof addon.listTargets !== 'function') throw new Error('listTargets missing');",
+      "process.stdout.write('ONYX_ADDON_OK');",
+    ].join('\n'),
+  );
+
+  try {
+    const out = execFileSync(exe, [probe, addonPath], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (!out.includes('ONYX_ADDON_OK')) {
+      throw new Error(`unexpected output: ${out.slice(0, 400)}`);
+    }
+    log(`verified: addon loads inside Electron ${version}`);
+  } catch (err) {
+    throw new Error(
+      `the built addon does not load inside Electron ${version} (${err.message.trim()}). ` +
+        'It must be linked against Electron\'s node.lib, not nodejs.org\'s.',
+    );
+  } finally {
+    try {
+      fs.rmSync(probe, { force: true });
+    } catch (_) {}
+  }
+}
+
 async function main() {
   if (process.platform !== 'win32') {
     console.error('[native] the addon is Windows-only (MSVC + Win32 APIs)');
     process.exit(1);
   }
 
-  let headerDir = resolveHeaders();
-  let nodeLib = headerDir ? resolveNodeLib(headerDir) : null;
+  const electronVersion = electronTargetVersion();
+  let headerDir;
+  let nodeLib;
 
-  if (!headerDir || !nodeLib) {
-    const fetched = await fetchToolchain();
-    headerDir = fetched.headerDir;
-    nodeLib = fetched.nodeLib;
+  if (process.env.NODE_INCLUDE_DIR && process.env.NODE_LIB) {
+    headerDir = process.env.NODE_INCLUDE_DIR;
+    nodeLib = process.env.NODE_LIB;
+    log('using NODE_INCLUDE_DIR / NODE_LIB from the environment');
+  } else if (electronVersion) {
+    log(`target: Electron ${electronVersion}`);
+    ({ headerDir, nodeLib } = await fetchElectronToolchain(electronVersion));
+  } else {
+    // No Electron to match: build against Node so the addon still compiles, but
+    // say plainly that this binary is not what the packaged app loads.
+    log('target: Node (no electron package installed; addon will not load in Electron)');
+    headerDir = resolveHeaders();
+    nodeLib = headerDir ? resolveNodeLib(headerDir) : null;
+    if (!headerDir || !nodeLib) {
+      const fetched = await fetchToolchain();
+      headerDir = fetched.headerDir;
+      nodeLib = fetched.nodeLib;
+    }
   }
 
   log('headers:', headerDir);
@@ -211,6 +326,8 @@ async function main() {
     `-DNODE_LIB=${nodeLib}`,
   ]);
   run('cmake', ['--build', 'native/build', '--config', 'Release', '--parallel']);
+
+  verifyInElectron(electronVersion);
 }
 
 if (require.main === module) {

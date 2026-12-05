@@ -19,6 +19,31 @@ const { Store } = require('../core/store');
 const isDev = !app.isPackaged;
 const DEV_URL = process.env.ONYX_DEV_URL || 'http://127.0.0.1:5273';
 
+// Startup must leave a trail even when it dies before a window exists: a
+// packaged app has no console, and "it just exits" is not a diagnosable state.
+const STARTUP_LOG_MAX = 512 * 1024;
+
+function startupLog(text) {
+  const line = `${new Date().toISOString()} ${text}\n`;
+  if (!app.isPackaged) process.stdout.write(line);
+  try {
+    const dir = path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'oNyX', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'main.log');
+    try {
+      if (fs.statSync(file).size > STARTUP_LOG_MAX) fs.renameSync(file, `${file}.1`);
+    } catch (_) {}
+    fs.appendFileSync(file, line, 'utf8');
+  } catch (_) {}
+}
+
+process.on('uncaughtException', (err) => {
+  startupLog(`uncaught exception: ${(err && err.stack) || err}`);
+});
+process.on('unhandledRejection', (reason) => {
+  startupLog(`unhandled rejection: ${(reason && reason.stack) || reason}`);
+});
+
 let mainWindow = null;
 let tray = null;
 let engine = null;
@@ -103,6 +128,27 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     if (mainWindow) mainWindow.show();
+  });
+
+  // A window that never becomes visible is indistinguishable from a crash. If
+  // the renderer never paints, show the frame anyway so the failure is on
+  // screen (and in the log) instead of leaving a process with no UI.
+  const revealTimer = setTimeout(() => {
+    if (mainWindow && !mainWindow.isVisible()) {
+      startupLog('ready-to-show did not fire in 4s; showing window anyway');
+      mainWindow.show();
+    }
+  }, 4000);
+  mainWindow.once('ready-to-show', () => clearTimeout(revealTimer));
+
+  mainWindow.webContents.on('did-fail-load', (_event, code, description, url) => {
+    startupLog(`renderer failed to load (${code} ${description}) ${url}`);
+    send('engine:log', {
+      clientId: 'core',
+      level: 'error',
+      text: `UI failed to load (${code} ${description})`,
+      at: Date.now(),
+    });
   });
 
   if (isDev) {
@@ -373,7 +419,8 @@ if (!gotLock) {
 } else {
   app.on('second-instance', showWindow);
 
-  app.whenReady().then(async () => {
+  app.whenReady().then(() => {
+    startupLog('app ready');
     const saved = readBridgeSettings();
     minimizeToTray = saved.minimizeToTray !== false;
     debugConsole = !!saved.debugConsole;
@@ -381,27 +428,53 @@ if (!gotLock) {
     engine = new Engine({
       store: new Store(),
       logger: (level, text) => {
-        if (level === 'error') console.error('[core]', text);
+        startupLog(`[core] ${level}: ${text}`);
         send('engine:log', { clientId: 'core', level, text, at: Date.now() });
       },
     });
 
-    const started = await engine.start();
-    if (!started.ok) {
-      console.error('[core] failed to start:', started);
-    }
-
     // Push deltas to the renderer. This replaces the old 200ms poll entirely.
+    // Subscribed before start() so core startup problems reach the console.
     engine.subscribeClients((clients) => send('engine:clients', clients));
     engine.subscribeLogs((entry) => send('engine:log', entry));
 
     registerEngineIpc();
     registerWindowIpc();
+
+    // The window comes first. Starting the core used to be awaited here, so any
+    // failure or hang in the pipe server or the native addon left the process
+    // running with no UI at all. The core now starts behind a visible app and
+    // reports its own failure instead of gating the window.
     createWindow();
+    startupLog('window created');
+
     // If the tray cannot be created, closing the window must quit: there would
     // be no way back to a hidden app.
     if (!createTray()) minimizeToTray = false;
     openDevConsole();
+
+    engine.start().then(
+      (started) => {
+        startupLog(`core started: ${JSON.stringify(started)}`);
+        if (started && !started.ok) {
+          send('engine:log', {
+            clientId: 'core',
+            level: 'error',
+            text: `core did not start: ${started.reason || started.error || 'unknown error'}`,
+            at: Date.now(),
+          });
+        }
+      },
+      (err) => {
+        startupLog(`core failed to start: ${(err && err.stack) || err}`);
+        send('engine:log', {
+          clientId: 'core',
+          level: 'error',
+          text: `core failed to start: ${(err && err.message) || err}`,
+          at: Date.now(),
+        });
+      },
+    );
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

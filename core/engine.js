@@ -59,14 +59,23 @@ class Engine {
       return { ok: false, ...listen };
     }
 
+    // The native addon is deliberately not loaded here. It is a Windows DLL
+    // whose failure mode is a hard process exit (an ABI mismatch kills Electron
+    // before any JS can catch it), so it is loaded on the first attach instead
+    // of standing between the user and the window.
+    this.started = true;
+    return { ok: true, pipe: listen.path };
+  }
+
+  /** Resolve the native injector once, on first use. */
+  async #ensureNative() {
+    if (this.nativeInfo) return this.nativeInfo;
     const native = await injector.initialize({ dllPath: this.#dllPath() });
     this.nativeInfo = native;
     if (!native.ok) {
       this.log('warn', `native injector unavailable: ${native.reason || native.error}`);
     }
-
-    this.started = true;
-    return { ok: true, pipe: listen.path, native: native.ok };
+    return native;
   }
 
   async stop() {
@@ -145,8 +154,9 @@ class Engine {
       err.code = 'not_initialized';
       throw err;
     }
-    if (!this.nativeInfo || !this.nativeInfo.ok) {
-      const err = new Error('native injector unavailable');
+    const native = await this.#ensureNative();
+    if (!native.ok) {
+      const err = new Error(`native injector unavailable: ${native.reason || native.error}`);
       err.code = 'unsupported';
       throw err;
     }
