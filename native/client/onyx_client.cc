@@ -32,6 +32,9 @@ namespace {
 
 HMODULE g_self = nullptr;
 std::atomic<bool> g_stop{false};
+// One session thread per client process. A re-attach waits for the previous
+// thread to finish instead of racing it on the same globals and pipe.
+std::atomic<bool> g_sessionActive{false};
 
 // Recovered during DllMain from the thread parameter the injector passed in.
 struct Bootstrap {
@@ -244,6 +247,7 @@ void runSession(HANDLE pipe) {
 
 DWORD WINAPI sessionThread(LPVOID) {
   runSession(connectPipe(g_bootstrap.pipe));
+  g_sessionActive.store(false);
   return 0;
 }
 
@@ -259,10 +263,14 @@ extern "C" __declspec(dllexport) DWORD WINAPI onyxBootstrap(LPVOID param) {
   // Copy synchronously: the injector frees `param` as soon as we return.
   g_bootstrap = boot;
   // Re-attach after a detach is the same loaded DLL, so the session thread
-  // must be allowed to run again.
+  // must be allowed to run again — but only once the old one has exited.
+  if (g_sessionActive.exchange(true)) return 3;
   g_stop.store(false);
   HANDLE thread = CreateThread(nullptr, 0, sessionThread, nullptr, 0, nullptr);
-  if (!thread) return 2;
+  if (!thread) {
+    g_sessionActive.store(false);
+    return 2;
+  }
   CloseHandle(thread);
   return 0;
 }

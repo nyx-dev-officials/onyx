@@ -9,7 +9,7 @@ Everything the next agent needs to pick this up without re-reading the whole con
 | Project (local) | `C:\Users\bian\.config\freebuff-desktop\local-projects\0d6a6014-958c-4da3-ae2e-31806e7695bd\onyx` |
 | Repo (private) | https://github.com/nyx-dev-officials/onyx |
 | Branch | `master` |
-| Latest commit at handoff | `361ffbf Add handoff doc and let build:native locate its own headers` |
+| Latest commit at handoff | `ae37415 Fix native toolchain, injection lifetime, and safe detach` |
 | CI | `.github/workflows/build.yml` (GitHub Actions, `windows-latest`) |
 | Releases / artifacts | Actions run → **oNyX-installer** artifact |
 
@@ -57,69 +57,63 @@ native/
 | Core pipe tests (`node core/__tests__/pipe.integration.js`) | **17/17 pass**, real Windows named pipe, run inside CI every build |
 | Renderer typecheck (`npx tsc --noEmit` in `renderer/`) | passes |
 | Renderer build (`npm run build` in `renderer/`) | passes; `dist/index.html` ~270 kB (gzip ~81 kB), single-file plugin |
-| CI `npm ci`, tests, renderer build | pass on every run so far |
-| Native addon compile | compiles and links in CI **up to the N-API import library lookup** — see Known Issues #1 |
-| Client DLL compile | has not run yet (step is after the addon step) |
-| Electron main process | **never executed** — Electron not installed locally, no exe produced |
+| CI run `47531180757` | **green end to end**: npm ci, 17/17 tests, renderer build, native addon, client DLL, electron-builder, artifact upload |
+| Native addon compile | passes (CMake + `scripts/build-native.js`, explicit headers and `NODE_LIB`) |
+| Client DLL compile | passes |
+| Installer | `oNyX-Setup-0.1.0.exe` produced as the `oNyX-installer` artifact |
+| Electron main process | **never executed** — no local Electron install |
 | UI interaction | **never clicked through** |
-| Injection into a live Roblox | **never tested** — no compiler here and no built addon |
+| Injection into a live Roblox | **never tested** — needs the built DLL plus a live game |
+| Script execution | **does not run Luau** — honest stub, see Known Issues #1 |
 
 Local machine has **no compiler** (no MSVC, gcc, clang), so everything native is only provable through CI.
 
 ## Known issues / where to start (in priority order)
 
-### 1. CI: native addon cannot find its N-API import library  ← current blocker
-
-Two distinct sub-problems, both still open:
-
-**1a. The header cache is not where the build script looks.**
-Run 47528680003 failed at `build:native` with
-`TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined`
-— i.e. the inline node script found **no** cache dir, so `dirs.sort().pop()` was `undefined`.
-Meanwhile the "Fetch Node headers" step clearly succeeded: it downloaded
-`node-v22.23.5-headers.tar.gz` **and** `win-x64/node.lib`, and finished `info ok`.
-So the headers exist but under a different root than `os.homedir()/.cache/node-gyp`.
-
-Fix this by discovering the path, not guessing it. Two reliable options:
-- In the workflow, `npm config get cache`-style detection is useless here; instead run
-  `npx --yes node-gyp@11 install --install-dir "%RUNNER_TEMP%\node-headers"`, then
-  `dir /s /b "%RUNNER_TEMP%\node-headers"\*.h | findstr node_api.h` to get the exact
-  `include\node` dir, and pass it as `-DNODE_INCLUDE_DIR` on the **configure** command.
-  (The earlier attempt at this failed only because the `-D` was appended after
-  `cmake --build` instead of to the configure step — run 47527520553 — and because a
-  `%RUNNER_TEMP%/...` mixed-separator path was passed — run 47527219586. Both are
-  fixed in the current script shape; keep `-D` on configure and use backslashes.)
-- Or vendor the headers: download `node.lib` from
-  `https://nodejs.org/download/release/v<ver>/win-x64/node.lib` into the project
-  build dir and export `NODE_INCLUDE_DIR` as a real Windows path.
-
-**1b. Import library name.** Node's import library is `node.lib`, not `node_api.lib`.
-`native/CMakeLists.txt` already accepts either (`NAPI_LIB` loop over
-`node_api.lib`/`node.lib` in the dir and its parent).
-
-Context worth keeping: `node-gyp` v10/11 **cannot detect** the runner's Visual Studio 18
-(`unknown version "undefined"`), which is why the addon build moved off node-gyp onto
-CMake. Do not simply go back to `node-gyp rebuild` unless that detection is proven fixed.
-
-Current `build:native` (package.json) is a one-line `node -e` that scans
-`os.homedir()/.cache/node-gyp`; it can be simplified once the CI passes a correct
-`NODE_INCLUDE_DIR` explicitly, e.g. back to
-`cmake -S native -B native/build -A x64 -DNODE_INCLUDE_DIR=%NODE_INCLUDE_DIR% && cmake --build native/build --config Release`.
-
-**Every other CI stage is green:** `npm ci`, core pipe tests (17/17), renderer build.
-The client DLL and electron-builder steps have never been reached.
-
-### 2. `executor.hpp` is an honest stub — script execution does not work
+### 1. `executor.hpp` is an honest stub — script execution does not work
 
 `onyx::executor::execute()` deliberately returns `"executor not attached to the client VM"`. There is **no Luau hook**: no `lua_State` discovery, no `luau_load`, no sandbox rebuild, no Roblox globals. Everything (transport, auth, LOAD/EXEC/RESULT) works around it. Writing this blind is not possible; it needs the actual Roblox client binary to work against. **Do not claim scripts run until this is implemented and tested live.**
 
-### 3. Bootstrap lifetime (fixed, unverified)
+If a hook is added, keep it in this seam and fail closed: verify every signature before calling into the VM, never install a partial hook, and never unload the client while its session thread is alive. That is the opposite of Xeno's approach (see below).
 
-`native/src/onyx_core.cc` `Inject()` now allocates three remote blocks (bootstrap, DLL path, stub) and hands ownership to a remote stub thread (`RemoteStubEntry`) that runs `LoadLibraryA` then frees them. Previously the injector freed the bootstrap block while `onyx_client` was still reading it inside `DllMain` — a use-after-free that would crash the game on attach (the same class of crash Xeno has: "my xeno crashes whenever i start it in a game"). `BlockOwnership` releases everything on every early-return path. **Compiled but never run.**
+### 2. Injection verified by compile only
 
-### 4. Executor page is a `<textarea>`
+`native/src/onyx_core.cc` now:
+- loads `onyx_client.dll` with one `LoadLibraryA` remote thread (resolved from JS `dllPath`, so the packaged `resources/native` path works);
+- finds the remote module base with `EnumProcessModulesEx` (not the 32-bit
+  `GetExitCodeThread` return);
+- calls the DLL's exported `onyxBootstrap` on a second remote thread, which copies
+  the bootstrap and starts the session.
 
-Monaco is not wired into the executor page. The old Xeno app used Monaco; the zip-based redesign kept the frame but not the editor.
+The previous design could never have worked: it created a remote thread at
+`RemoteStubEntry`, an address that exists only in Electron, and `DllMain` read
+`lpReserved` as the bootstrap (it is NULL for dynamic loads). Both are gone.
+
+`BlockOwnership` frees the bootstrap and path blocks after the respective remote
+call returns; a timeout leaks rather than frees memory the game may still touch.
+**Compiled in CI; never run against a live game.**
+
+### 3. Detach is safe by design
+
+`engine.kill()` closes the pipe and removes the client from the hub. It does not
+terminate Roblox. `TerminateProcess` was removed from the addon entirely. A
+detached client can be re-attached; `onyxBootstrap` resets `g_stop` and refuses to
+start a second session thread while the old one is still active.
+
+Xeno 1.3.65 (`Xeno-v1.3.65.exe`, SHA-256
+`829C1E8861CADB5835FE968B98D06254254E6A4120250D9F5CF612D3F152C7A1`) is an NSIS
+Electron app whose UI loads `http://localhost:3000` and whose executor lives in
+`resources/public/Xeno.dll`. Its own strings name the instability: version
+"offsets are invalid and almost crashed Xeno" and "failed to ping the server due
+to unstable network". Its close path runs `taskkill /F /IM RobloxPlayerBeta.exe /T`.
+oNyX has no localhost HTTP/WebSocket server, no version offsets yet, and never
+taskkills Roblox.
+
+### 4. Editor is a textarea with a real gutter
+
+No Monaco: the renderer is a single 271 kB file and stays light. The executor has
+synced line numbers, Tab indentation, `Ctrl+Enter`, and an honest execute label.
+Monaco would break the single-file build and add several MB.
 
 ### 5. Renderer dev URL
 
@@ -136,7 +130,10 @@ cd renderer && npm run dev -- --host 127.0.0.1 --port 5273 --strictPort
 
 `files` whitelists `electron/`, `core/` (minus tests), `renderer/dist/`.
 
-**Note:** `onyx_core.cc` resolves the client DLL from the *host executable's* directory (`GetModuleFileNameA` → same folder + `onyx_client.dll`). Packaged by electron-builder it lives in `resources/native/`, so that lookup will fail with `client_missing`. It should resolve from `resourcesPath/native` or accept the DLL path from JS (the JS side already knows it — `initialize({ dllPath })`). Fix before first live test.
+**DLL path:** `engine.js` passes `process.resourcesPath/native/onyx_client.dll` to
+`injector.initialize()`, and `onyx_core.cc` stores it for `Inject()`. The old
+exe-directory lookup is only a dev fallback, so the packaged `client_missing` bug
+is fixed.
 
 ## Build commands
 
@@ -147,7 +144,7 @@ cd renderer && npm ci && npm run build
 # core tests (real pipe)
 node core/__tests__/pipe.integration.js
 
-# native addon (CMake; NODE_INCLUDE_DIR must contain node_api.h + node.lib)
+# native addon (resolves/downloads its own headers; see scripts/build-native.js)
 npm run build:native
 
 # client DLL
