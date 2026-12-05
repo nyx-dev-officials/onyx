@@ -19,9 +19,10 @@ jobs:
       - run: node core/__tests__/pipe.integration.js
       - working-directory: renderer
         run: npm run build
+      - name: Locate node headers
+        run: node -p "require('path').resolve(process.execPath, '..', 'include', 'node')"
+
       - run: npm run build:native
-        env:
-          NODE_INCLUDE: ${{ runner.tool_cache }}/windows/node/22*/x64/include/node
       - run: |
           cmake -S native/client -B native/client/build -A x64
           cmake --build native/client/build --config Release --parallel

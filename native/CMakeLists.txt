@@ -12,11 +12,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Node ships its own headers next to the executable (node_api.h, js_native_api.h).
-find_path(NODE_INCLUDE_DIR node_api.h
-  HINTS ENV NODE_INCLUDE
-  PATHS "$ENV{ProgramFiles}/nodejs/include/node" "$ENV{ProgramFiles}/nodejs" C:/hostedtoolcache/windows/node/*/x64/include/node
-  NO_DEFAULT_PATH)
+# ${NODE_INCLUDE_DIR} can be passed in; otherwise derive it from the node
+# executable itself (headers live in <node>/include/node).
 if(NOT NODE_INCLUDE_DIR)
+  execute_process(COMMAND node -p "require('path').resolve(process.execPath, '..', 'include', 'node')"
+    OUTPUT_VARIABLE NODE_INCLUDE_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+endif()
+if(NOT NODE_INCLUDE_DIR OR NOT EXISTS "${NODE_INCLUDE_DIR}/node_api.h")
   message(FATAL_ERROR "node_api.h not found; set -DNODE_INCLUDE_DIR=<node>/include/node")
 endif()
 
