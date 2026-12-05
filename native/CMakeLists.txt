@@ -44,7 +44,9 @@ target_compile_definitions(onyx_core PRIVATE
   WIN32_LEAN_AND_MEAN
 )
 
-target_link_libraries(onyx_core PRIVATE psapi advapi32 kernel32)
+# Delay-load so Electron supplies the N-API symbols at runtime, and link the
+# loader library that translates napi_* into node_api_* for the host.
+target_link_libraries(onyx_core PRIVATE psapi advapi32 kernel32 delayimp)
 
 # Node resolves addons by extension; CMake names them onyx_core.dll otherwise.
 set_target_properties(onyx_core PROPERTIES PREFIX "" OUTPUT_NAME "onyx_core")
