@@ -13,6 +13,14 @@ project(onyx_client CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Static CRT: the injected module must not depend on a redistributable that may
+# or may not be present inside the host process. This has to be set before
+# FetchContent runs, so Luau's targets are created with the same runtime — a
+# per-target MSVC_RUNTIME_LIBRARY set afterwards does not reach targets whose
+# build flags were already generated, and mixing the two fails to link with
+# LNK2038 'RuntimeLibrary' mismatch.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 include(FetchContent)
 
 # Vendored Luau VM + compiler. Pinned for reproducible builds; no runtime
@@ -21,6 +29,9 @@ set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
 set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LUAU_BUILD_WEB OFF CACHE BOOL "" FORCE)
 set(LUAU_EXTERN_C OFF CACHE BOOL "" FORCE)
+# Luau's own switch for /MT. Linking it against our static-CRT client fails with
+# LNK2038 'RuntimeLibrary' mismatch when it is left at its /MD default.
+set(LUAU_STATIC_CRT ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   luau
@@ -44,15 +55,6 @@ target_compile_definitions(onyx_client PRIVATE
   NOMINMAX
   WIN32_LEAN_AND_MEAN
 )
-
-# Static CRT: the injected module must not depend on a redistributable that may
-# or may not be present inside the host process.
-set_property(TARGET onyx_client PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-foreach(_t Luau.VM Luau.Compiler Luau.Ast Luau.Common Luau.CodeGen Luau.Config Luau.EqSat)
-  if(TARGET ${_t})
-    set_property(TARGET ${_t} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  endif()
-endforeach()
 
 target_link_libraries(onyx_client PRIVATE
   Luau.Compiler
