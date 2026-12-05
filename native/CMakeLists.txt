@@ -18,9 +18,21 @@ endif()
 if(NOT EXISTS "${NODE_INCLUDE_DIR}/node_api.h")
   message(FATAL_ERROR "node_api.h not found in ${NODE_INCLUDE_DIR}")
 endif()
-if(NOT EXISTS "${NODE_INCLUDE_DIR}/node_api.lib")
-  message(FATAL_ERROR "node_api.lib not found in ${NODE_INCLUDE_DIR}")
+
+# The import library is either node_api.lib or node.lib, depending on how the
+# headers were installed. Accept both.
+set(NAPI_LIB "")
+foreach(candidate "${NODE_INCLUDE_DIR}/node_api.lib" "${NODE_INCLUDE_DIR}/../node_api.lib"
+                  "${NODE_INCLUDE_DIR}/node.lib" "${NODE_INCLUDE_DIR}/../node.lib")
+  if(NAPI_LIB STREQUAL "" AND EXISTS "${candidate}")
+    set(NAPI_LIB "${candidate}")
+  endif()
+endforeach()
+if(NAPI_LIB STREQUAL "")
+  file(GLOB _napi_probe "${NODE_INCLUDE_DIR}/*.lib" "${NODE_INCLUDE_DIR}/../*.lib")
+  message(FATAL_ERROR "no node_api.lib/node.lib in ${NODE_INCLUDE_DIR} (found: ${_napi_probe})")
 endif()
+message(STATUS "onyx: N-API import library ${NAPI_LIB}")
 
 add_library(onyx_core SHARED src/onyx_core.cc)
 
@@ -38,7 +50,7 @@ target_compile_definitions(onyx_core PRIVATE
   WIN32_LEAN_AND_MEAN
 )
 
-target_link_libraries(onyx_core PRIVATE psapi advapi32 kernel32 "${NODE_INCLUDE_DIR}/node_api.lib")
+target_link_libraries(onyx_core PRIVATE psapi advapi32 kernel32 "${NAPI_LIB}")
 
 set_target_properties(onyx_core PROPERTIES PREFIX "" OUTPUT_NAME "onyx_core")
 if(MSVC)
