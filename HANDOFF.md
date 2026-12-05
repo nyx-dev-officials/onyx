@@ -61,12 +61,62 @@ native/
 | Native addon compile | passes (CMake + `scripts/build-native.js`, explicit headers and `NODE_LIB`) |
 | Client DLL compile | passes |
 | Installer | `oNyX-Setup-0.1.0.exe` produced as the `oNyX-installer` artifact |
-| Electron main process | **never executed** — no local Electron install |
-| UI interaction | **never clicked through** |
-| Injection into a live Roblox | **never tested** — needs the built DLL plus a live game |
-| Script execution | **does not run Luau** — honest stub, see Known Issues #1 |
+| Electron main process | **runs**: installed build opens `oNyX - Workspace`, see "Startup" below |
+| Installed addon loads in Electron | **verified** by `scripts/build-native.js` on every build, in CI |
+| Target discovery | **verified**: installed addon reports `targets: [9484]` (`RobloxPlayerBeta.exe`) |
+| UI | **renders**: Dashboard/Executor pages load from the packaged asar |
+| Attach -> Execute -> Detach in the UI | **never clicked through** by the agent; one click away, see Known Issues #2 |
+| Injection into a live Roblox | **never run** — it would inject into a live game session unattended |
+| Script execution | generic Luau only; not wired to Roblox's VM, see Known Issues #1 |
 
 Local machine has **no compiler** (no MSVC, gcc, clang), so everything native is only provable through CI.
+
+## Startup: why the installed app exited with no window (fixed)
+
+Symptom: clicking the installed `oNyX.exe` exited within seconds, no window, stderr
+only a crashpad line.
+
+Measured cause, in order:
+
+1. `app.whenReady()` awaited `engine.start()` **before** `createWindow()`, so any
+   failure in startup meant no window at all.
+2. `engine.start()` loaded `native/onyx_core.node`. That addon imported its 55
+   `napi_*` symbols from a module named `node.exe` in its **normal** import table.
+   Inside Electron the host image is `oNyX.exe`, so the import cannot resolve and
+   the process is terminated at `require()` — exit code `0xFFFF7003`
+   (Crashpad's "not connected to handler"), with no JS error to catch. It loads
+   perfectly in Node, which is why it only failed after packaging.
+
+Fix:
+
+- `core/engine.js` never touches the addon during startup; it resolves on the
+  first `attach()` via `#ensureNative()`.
+- `electron/main.js` creates the window first, starts the core behind it, and
+  reports failures to the UI and to `%LOCALAPPDATA%\oNyX\logs\main.log`.
+- `native/src/win_delay_load_hook.cc` + `/DELAYLOAD:node.exe` + `delayimp.lib`
+  resolve the delayed `napi_*` imports against the current process image — the
+  same arrangement node-gyp installs for gyp builds.
+- `scripts/build-native.js` builds against **Electron's** headers and
+  `win-x64/node.lib`, then loads the result inside `electron.exe` and fails the
+  build if it does not load. That gate is what caught this class of bug.
+
+Verified evidence (installed build from run `47560988688`):
+
+```
+%LOCALAPPDATA%\oNyX\logs\main.log
+2026-12-05T19:59:55.058Z app ready
+2026-12-05T19:59:55.378Z window created
+2026-12-05T19:59:55.466Z [core] info: pipe listening: \\.\pipe\onyx-76ef9d4c7c8021f2
+2026-12-05T19:59:55.471Z core started: {"ok":true,"pipe":"\\\\.\\pipe\\onyx-76ef9d4c7c8021f2"}
+
+process 26216  title=[oNyX - Workspace]  (still running)
+addon: loaded initialize,listTargets,inject,setSetting,shutdown
+addon: initialize -> {"dllPath":"...\\resources\\native\\onyx_client.dll","targets":[9484]}
+```
+
+Footprint of the Electron shell, measured on this machine while idle: 4 processes,
+**131.7 MB** working set, 270 MB installed, 78 MB installer. The UI itself is
+272 KB; the weight is Chromium, not our code. See "Why Electron" below.
 
 ## Known issues / where to start (in priority order)
 
@@ -159,6 +209,36 @@ npx electron-builder --win --x64 --publish never
 
 - `gh` is logged in as **nyx-dev-officials**. The token has `repo`, `gist`, `read:org` — **not** `workflow`. The CI file was added directly through the GitHub web UI for that reason. Future workflow edits from the CLI will be rejected until `gh auth refresh -h github.com -s workflow` is run.
 - The web UI commit landed as `Add GitHub Actions workflow for build process`; local `git pull --rebase` is needed before pushing after any browser commit.
+
+## Why Electron, and what a lighter shell would cost
+
+Xeno is not Electron. The public Xeno reference build is a native Windows x64
+app: manual-map injector, `lua_resume` scheduler, Dear ImGui workspace rendered
+over the game's D3D11 swapchain. Other public Xeno sources are a C# WPF UI plus a
+C++ DLL over P/Invoke. Neither ships a browser engine, which is exactly why it
+feels light.
+
+Measured oNyX on this machine (idle, Dashboard): 4 processes, 131.7 MB working
+set, 270 MB installed, 78 MB installer. Our UI bundle is 272 KB single-file.
+Almost all of the weight is Chromium, and no Electron tuning removes it.
+
+| Shell | Installer | Idle RAM | Keeps this UI | Work |
+| --- | --- | --- | --- | --- |
+| Electron (today) | 78 MB | ~132 MB | yes | none |
+| Tauri 2 (system WebView2) | ~4-8 MB + core | ~50-70 MB | yes, unchanged HTML | port `core/*.js` (pipe server, HMAC, protocol, store) to Rust; call the existing C++ injector directly |
+| WinUI/WPF + WebView2 host | ~5-10 MB | ~40-60 MB | yes for the editor | rewrite the shell in C#, call `onyx_core` via P/Invoke |
+| Native C++ + Dear ImGui (Xeno's shape) | ~5-15 MB | ~30-50 MB | **no**, UI rewritten by hand | largest; loses the HTML design |
+
+The `renderer/` bundle is plain HTML/JS with no Node-specific imports, so any
+shell that can host WebView2 can mount it as-is. The part that moves is the core
+(pipe listener, handshake, LOAD/EXEC fan-out, workspace store), not the native
+code: `onyx_core` and `onyx_client` are already plain C++ and can be linked or
+loaded directly by a non-Node host.
+
+Recommendation: keep Electron for the current milestone (it is now stable and
+the addon loads), then do the shell swap as its own contained change. Tauri 2 is
+the smallest-risk path to "lighter than Electron" while keeping this UI exactly.
+Go native ImGui only if beating Xeno on RAM matters more than the design.
 
 ## Rules that matter
 
