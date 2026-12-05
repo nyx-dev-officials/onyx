@@ -22,9 +22,6 @@ jobs:
       - name: Fetch Node headers
         run: npx --yes node-gyp@11 install
       - name: Build native addon
-        shell: cmd
-        env:
-          NODE_INCLUDE_DIR: ${{ runner.temp }}\node-headers\include\node
         run: npm run build:native
       - run: |
           cmake -S native/client -B native/client/build -A x64
