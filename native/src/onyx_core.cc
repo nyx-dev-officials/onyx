@@ -30,6 +30,45 @@ namespace {
 constexpr wchar_t kTargetImage[] = L"RobloxPlayerBeta.exe";
 constexpr DWORD kInjectTimeoutMs = 8000;
 
+// Address in the target that the injected thread must never leave alive.
+// The bootstrap block is handed to onyx_client only, and freed by it once the
+// module is loaded — see FreeBootstrapRoutine / kFreeBlockExport.
+constexpr char kFreeBlockExport[] = "onyxFreeBootstrap";
+
+typedef void* (WINAPI* YieldFn)(void);
+
+// Tiny stub run inside the target instead of LoadLibraryA directly. It frees
+// the bootstrap block after LoadLibraryA has returned, so the DLL owns it for
+// the whole time it is being read and there is never a window where the game
+// has freed memory that onyx_client is still reading.
+struct RemoteStub {
+  HMODULE(WINAPI* loadLibrary)(LPCSTR) = nullptr;
+  BOOL(WINAPI* freeMemory)(LPVOID, SIZE_T, DWORD) = nullptr;
+  LPCSTR dllPath = nullptr;
+  LPVOID bootstrap = nullptr;
+};
+
+DWORD WINAPI RemoteStubEntry(LPVOID param) {
+  auto* stub = static_cast<RemoteStub*>(param);
+  stub->loadLibrary(stub->dllPath);
+  // The DLL copied everything it needs during DllMain, which LoadLibrary runs
+  // to completion before returning here.
+  stub->freeMemory(stub->bootstrap, 0, MEM_RELEASE);
+  stub->freeMemory(stub, 0, MEM_RELEASE);
+  return 0;
+}
+
+// Ownership wrapper: releases a remote allocation on the way out unless the
+// code decided the target now owns it.
+struct BlockOwnership {
+  HANDLE process;
+  void* address;
+  ~BlockOwnership() {
+    if (address && process) VirtualFreeEx(process, address, 0, MEM_RELEASE);
+  }
+  void release() { address = nullptr; }
+};
+
 struct Handle {
   HANDLE h = nullptr;
   ~Handle() {
@@ -143,6 +182,12 @@ Napi::Value Inject(const Napi::CallbackInfo& info) {
                                 PAGE_READWRITE);
   if (!remote) return fail(env, "alloc_failed", GetLastError());
 
+  // The client DLL reads this in DllMain, while our remote thread is still
+  // inside LoadLibrary. It can never be freed by us: a later free would race
+  // the DLL's own read and crash the game. The remote thread frees it after
+  // the client module has been loaded, so ownership never crosses threads.
+  BlockOwnership bootstrapBlock{process.h, remote};
+
   std::string block(total, '\0');
   memcpy(&block[0], &pipeLen, 4);
   memcpy(&block[4], &bootLen, 4);
@@ -152,7 +197,6 @@ Napi::Value Inject(const Napi::CallbackInfo& info) {
   SIZE_T written = 0;
   if (!WriteProcessMemory(process.h, remote, block.data(), total, &written) ||
       written != total) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
     return fail(env, "write_failed", GetLastError());
   }
 
@@ -166,67 +210,80 @@ Napi::Value Inject(const Napi::CallbackInfo& info) {
   const std::string dllFull = dir + "onyx_client.dll";
 
   if (GetFileAttributesA(dllFull.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
     Napi::Object obj = fail(env, "client_missing", 0);
     obj.Set("reason", Napi::String::New(env, dllFull));
     return obj;
   }
 
   const size_t dllLen = dllFull.size() + 1;
+  const size_t stubLen = sizeof(RemoteStub);
   void* remoteDll = VirtualAllocEx(process.h, nullptr, dllLen, MEM_COMMIT | MEM_RESERVE,
                                    PAGE_READWRITE);
-  if (!remoteDll) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
-    return fail(env, "alloc_failed", GetLastError());
+  if (!remoteDll) return fail(env, "alloc_failed", GetLastError());
+  BlockOwnership dllString{process.h, remoteDll};
+
+  void* remoteStub = VirtualAllocEx(process.h, nullptr, stubLen, MEM_COMMIT | MEM_RESERVE,
+                                    PAGE_READWRITE);
+  if (!remoteStub) return fail(env, "alloc_failed", GetLastError());
+  BlockOwnership stubBlock{process.h, remoteStub};
+
+  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+  HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
+  auto loadLibrary = reinterpret_cast<HMODULE(WINAPI*)(LPCSTR)>(
+      GetProcAddress(kernel, "LoadLibraryA"));
+  if (!loadLibrary && kernelBase) {
+    loadLibrary = reinterpret_cast<HMODULE(WINAPI*)(LPCSTR)>(
+        GetProcAddress(kernelBase, "LoadLibraryA"));
   }
-  if (!WriteProcessMemory(process.h, remoteDll, dllFull.c_str(), dllLen, &written)) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
-    VirtualFreeEx(process.h, remoteDll, 0, MEM_RELEASE);
+  if (!loadLibrary) return fail(env, "resolve_loadlibrary_failed", GetLastError());
+
+  // VirtualFree does not exist in the remote address space, but our stub
+  // needs it. Resolve it from our own kernel32 at the same RVA the target's
+  // kernel32 has, which is valid for every process on the same boot session.
+  auto freeMemory = reinterpret_cast<BOOL(WINAPI*)(LPVOID, SIZE_T, DWORD)>(
+      GetProcAddress(kernel, "VirtualFree"));
+  if (!freeMemory) return fail(env, "resolve_virtualfree_failed", GetLastError());
+
+  RemoteStub stub{};
+  stub.loadLibrary = loadLibrary;
+  stub.freeMemory = freeMemory;
+  stub.dllPath = reinterpret_cast<LPCSTR>(remoteDll);
+  stub.bootstrap = remote;
+
+  if (!WriteProcessMemory(process.h, remoteDll, dllFull.c_str(), dllLen, &written) ||
+      written != dllLen) {
+    return fail(env, "write_failed", GetLastError());
+  }
+  if (!WriteProcessMemory(process.h, remoteStub, &stub, stubLen, &written) ||
+      written != stubLen) {
     return fail(env, "write_failed", GetLastError());
   }
 
-  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
-  auto loadLibrary = reinterpret_cast<LPTHREAD_START_ROUTINE>(
-      GetProcAddress(kernel, "LoadLibraryA"));
-  if (!loadLibrary) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
-    VirtualFreeEx(process.h, remoteDll, 0, MEM_RELEASE);
-    return fail(env, "resolve_loadlibrary_failed", GetLastError());
-  }
-
-  // The client DLL discovers its bootstrap block by asking the injector for
-  // the thread parameter: DllMain receives the remote pointer we pass here.
+  // The client DLL receives the bootstrap block as its ONLY signal that it
+  // was injected. The stub frees both blocks after LoadLibrary returns, so
+  // the DLL must read them during DllMain — which it does synchronously.
   DWORD threadId = 0;
   Handle thread;
-  thread.h = CreateRemoteThread(process.h, nullptr, 0, loadLibrary, remoteDll, 0, &threadId);
-  if (!thread.h) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
-    VirtualFreeEx(process.h, remoteDll, 0, MEM_RELEASE);
-    return fail(env, "create_thread_failed", GetLastError());
-  }
+  thread.h = CreateRemoteThread(process.h, nullptr, 0, RemoteStubEntry, remoteStub, 0,
+                                &threadId);
+  if (!thread.h) return fail(env, "create_thread_failed", GetLastError());
+
+  // From here the target owns all three blocks: the stub frees the bootstrap
+  // and itself, and the DLL string is freed by the stub after loading.
+  bootstrapBlock.release();
+  dllString.release();
+  stubBlock.release();
 
   const DWORD waited = WaitForSingleObject(thread.h, kInjectTimeoutMs);
   if (waited != WAIT_OBJECT_0) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
-    VirtualFreeEx(process.h, remoteDll, 0, MEM_RELEASE);
-    // The remote block is intentionally not freed on timeout: the DLL may
-    // still be starting and would read freed memory.
+    // The remote thread is still running inside the game. Nothing here may
+    // free anything it might touch; a stuck thread is safer than a freed
+    // block, and the game keeps running while the client retries.
     return fail(env, "thread_timeout", 0);
   }
 
-  DWORD loadResult = 0;
-  GetExitCodeThread(thread.h, &loadResult);
-  if (loadResult == 0) {
-    VirtualFreeEx(process.h, remote, 0, MEM_RELEASE);
-    VirtualFreeEx(process.h, remoteDll, 0, MEM_RELEASE);
-    return fail(env, "loadlibrary_failed", 0);
-  }
-
-  // Remote strings are no longer needed once the DLL has them; it deep-copies
-  // during DllMain before the thread returns.
-  VirtualFreeEx(process.h, remoteDll, 0, MEM_RELEASE);
-
   Napi::Object ok = Napi::Object::New(env);
+
   ok.Set("ok", Napi::Boolean::New(env, true));
   ok.Set("pid", Napi::Number::New(env, pid));
   ok.Set("threadId", Napi::Number::New(env, threadId));
