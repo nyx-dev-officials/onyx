@@ -1,0 +1,31 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: renderer
+        run: npm ci
+      - run: npm install --no-audit --no-fund
+      - run: node core/__tests__/pipe.integration.js
+      - working-directory: renderer
+        run: npm run build
+      - run: npx node-gyp rebuild --directory native
+      - run: |
+          cmake -S native/client -B native/client/build -A x64
+          cmake --build native/client/build --config Release --parallel
+      - run: npx electron-builder --win --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oNyX-installer
+          path: release/*.exe
+          if-no-files-found: error
