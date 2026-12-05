@@ -18,9 +18,15 @@ if(NOT NODE_INCLUDE_DIR)
   execute_process(COMMAND node -p "require('path').resolve(process.execPath, '..', 'include', 'node')"
     OUTPUT_VARIABLE NODE_INCLUDE_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
 endif()
+# Prefer node's own headers; fall back to the node-api-headers package, which
+# ships the same public N-API headers for installs that do not bundle them.
 if(NOT NODE_INCLUDE_DIR OR NOT EXISTS "${NODE_INCLUDE_DIR}/node_api.h")
-  message(FATAL_ERROR "node_api.h not found; set -DNODE_INCLUDE_DIR=<node>/include/node")
+  set(NODE_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/../node_modules/node-api-headers/include")
 endif()
+if(NOT EXISTS "${NODE_INCLUDE_DIR}/node_api.h")
+  message(FATAL_ERROR "node_api.h not found; set -DNODE_INCLUDE_DIR=<dir containing node_api.h>")
+endif()
+message(STATUS "onyx: using N-API headers from ${NODE_INCLUDE_DIR}")
 
 add_library(onyx_core SHARED src/onyx_core.cc)
 
