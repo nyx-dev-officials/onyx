@@ -9,7 +9,7 @@ Everything the next agent needs to pick this up without re-reading the whole con
 | Project (local) | `C:\Users\bian\.config\freebuff-desktop\local-projects\0d6a6014-958c-4da3-ae2e-31806e7695bd\onyx` |
 | Repo (private) | https://github.com/nyx-dev-officials/onyx |
 | Branch | `master` |
-| Latest commit at handoff | `a5ab1a5 Locate node-gyp headers cache and configure CMake with it` |
+| Latest commit at handoff | `361ffbf Add handoff doc and let build:native locate its own headers` |
 | CI | `.github/workflows/build.yml` (GitHub Actions, `windows-latest`) |
 | Releases / artifacts | Actions run → **oNyX-installer** artifact |
 
@@ -70,17 +70,44 @@ Local machine has **no compiler** (no MSVC, gcc, clang), so everything native is
 
 ### 1. CI: native addon cannot find its N-API import library  ← current blocker
 
-Latest failing run: 47528255945. The configure step fails with
-`CMake Error at CMakeLists.txt:19 ... no node_api.lib/node.lib ...`.
+Two distinct sub-problems, both still open:
 
-Context:
-- `node-gyp` v10/11 **cannot detect** the runner's Visual Studio 18 (`unknown version "undefined"`), which is why the addon build moved to CMake.
-- `npx node-gyp@11 install` (workflow step "Fetch Node headers") **succeeds** and caches headers under `%USERPROFILE%\.cache\node-gyp\<version>`. On that machine the cache root used by node-gyp 10 is `%LOCALAPPDATA%\node-gyp\Cache` instead — verify which one exists.
-- Node's header tree downloaded by node-gyp contains `node_api.h`; the import library is `node.lib` (downloaded separately as `win-x64/node.lib`), not `node_api.lib`.
-- `package.json` → `build:native` is currently a one-line `node -e` that scans `os.homedir()/.cache/node-gyp` for a folder containing `include/node/node_api.h` and passes it as `-DNODE_INCLUDE_DIR`.
+**1a. The header cache is not where the build script looks.**
+Run 47528680003 failed at `build:native` with
+`TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined`
+— i.e. the inline node script found **no** cache dir, so `dirs.sort().pop()` was `undefined`.
+Meanwhile the "Fetch Node headers" step clearly succeeded: it downloaded
+`node-v22.23.5-headers.tar.gz` **and** `win-x64/node.lib`, and finished `info ok`.
+So the headers exist but under a different root than `os.homedir()/.cache/node-gyp`.
 
-Fastest fix: in the workflow, after `node-gyp install`, print the header dir
-(`node -p "require('node-gyp/lib/node-gyp').devDir ? '' : ''"` is unreliable — instead just `dir %USERPROFILE%\.cache\node-gyp` and `dir %LOCALAPPDATA%\node-gyp\Cache`), then pass the real path with `-DNODE_INCLUDE_DIR=...` and confirm whether `node.lib` sits inside it. Consider `npm install node-api-headers` + the `node.lib` from `nodejs.org/download/release/vX.Y.Z/win-x64/node.lib`, downloaded and placed next to `node_api.h`. Alternatively punt the CMake route and build the addon with `node-gyp` after installing VS via `ilammy/msvc-dev-cmd` — but the VS-detection failure is in node-gyp itself, so check whether v11.x+ fixes it before going back.
+Fix this by discovering the path, not guessing it. Two reliable options:
+- In the workflow, `npm config get cache`-style detection is useless here; instead run
+  `npx --yes node-gyp@11 install --install-dir "%RUNNER_TEMP%\node-headers"`, then
+  `dir /s /b "%RUNNER_TEMP%\node-headers"\*.h | findstr node_api.h` to get the exact
+  `include\node` dir, and pass it as `-DNODE_INCLUDE_DIR` on the **configure** command.
+  (The earlier attempt at this failed only because the `-D` was appended after
+  `cmake --build` instead of to the configure step — run 47527520553 — and because a
+  `%RUNNER_TEMP%/...` mixed-separator path was passed — run 47527219586. Both are
+  fixed in the current script shape; keep `-D` on configure and use backslashes.)
+- Or vendor the headers: download `node.lib` from
+  `https://nodejs.org/download/release/v<ver>/win-x64/node.lib` into the project
+  build dir and export `NODE_INCLUDE_DIR` as a real Windows path.
+
+**1b. Import library name.** Node's import library is `node.lib`, not `node_api.lib`.
+`native/CMakeLists.txt` already accepts either (`NAPI_LIB` loop over
+`node_api.lib`/`node.lib` in the dir and its parent).
+
+Context worth keeping: `node-gyp` v10/11 **cannot detect** the runner's Visual Studio 18
+(`unknown version "undefined"`), which is why the addon build moved off node-gyp onto
+CMake. Do not simply go back to `node-gyp rebuild` unless that detection is proven fixed.
+
+Current `build:native` (package.json) is a one-line `node -e` that scans
+`os.homedir()/.cache/node-gyp`; it can be simplified once the CI passes a correct
+`NODE_INCLUDE_DIR` explicitly, e.g. back to
+`cmake -S native -B native/build -A x64 -DNODE_INCLUDE_DIR=%NODE_INCLUDE_DIR% && cmake --build native/build --config Release`.
+
+**Every other CI stage is green:** `npm ci`, core pipe tests (17/17), renderer build.
+The client DLL and electron-builder steps have never been reached.
 
 ### 2. `executor.hpp` is an honest stub — script execution does not work
 
