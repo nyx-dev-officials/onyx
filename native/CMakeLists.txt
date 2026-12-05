@@ -44,9 +44,21 @@ target_compile_definitions(onyx_core PRIVATE
   WIN32_LEAN_AND_MEAN
 )
 
-# Delay-load so Electron supplies the N-API symbols at runtime, and link the
-# loader library that translates napi_* into node_api_* for the host.
 target_link_libraries(onyx_core PRIVATE psapi advapi32 kernel32 delayimp)
+
+# napi_* symbols live in the host (node.exe / electron.exe), not in a library.
+# The node-api-headers package ships the delay-load hooks that bind them at
+# runtime; without it every N-API call is an unresolved external.
+if(MSVC)
+  set(NAPI_HOOKS_DIR "${CMAKE_SOURCE_DIR}/../node_modules/node-api-headers")
+  if(EXISTS "${NAPI_HOOKS_DIR}/src/napi_dll_load.cc")
+    target_sources(onyx_core PRIVATE "${NAPI_HOOKS_DIR}/src/napi_dll_load.cc")
+  endif()
+  file(GLOB NAPI_LIB_CANDIDATES "${NAPI_HOOKS_DIR}/**/delayimp.lib" "${NAPI_HOOKS_DIR}/**/node.lib")
+  if(NAPI_LIB_CANDIDATES)
+    target_link_libraries(onyx_core PRIVATE ${NAPI_LIB_CANDIDATES})
+  endif()
+endif()
 
 # Node resolves addons by extension; CMake names them onyx_core.dll otherwise.
 set_target_properties(onyx_core PROPERTIES PREFIX "" OUTPUT_NAME "onyx_core")
@@ -54,6 +66,5 @@ if(MSVC)
   set_target_properties(onyx_core PROPERTIES SUFFIX ".node")
   target_compile_options(onyx_core PRIVATE /EHsc /W3)
   # Delayed-load the N-API symbols from the host executable.
-  set_property(TARGET onyx_core PROPERTY LINK_OPTIONS
-    "/DELAYLOAD:node.exe /DELAYLOAD:electron.exe")
+  set_property(TARGET onyx_core PROPERTY LINK_OPTIONS "/DELAYLOAD:node.exe")
 endif()

@@ -19,9 +19,12 @@ jobs:
       - run: node core/__tests__/pipe.integration.js
       - working-directory: renderer
         run: npm run build
-      - name: Locate node headers
-        run: node -p "require('path').resolve(process.execPath, '..', 'include', 'node')"
-
+      - name: Inspect N-API toolchain
+        run: |
+          node -p "require('path').resolve(process.execPath, '..', 'include', 'node')"
+          ls node_modules/node-api-headers
+          ls node_modules/node-api-headers/src
+          ls node_modules/node-api-headers/lib
       - run: npm run build:native
       - run: |
           cmake -S native/client -B native/client/build -A x64
