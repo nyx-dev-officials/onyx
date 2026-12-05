@@ -9,7 +9,7 @@
     "start": "electron .",
     "dev:renderer": "npm --prefix renderer run dev",
     "build:renderer": "npm --prefix renderer run build",
-    "build:native": "cmake -S native -B native/build -A x64 && cmake --build native/build --config Release",
+    "build:native": "cmake -S native -B native/build -A x64 -DNODE_INCLUDE_DIR=%NODE_INCLUDE_DIR% && cmake --build native/build --config Release",
     "build:client": "cmake -S native/client -B native/client/build -A x64 && cmake --build native/client/build --config Release",
     "test:core": "node core/__tests__/pipe.integration.js",
     "dist": "npm run build:renderer && npx electron-builder --win --x64 --publish never"
