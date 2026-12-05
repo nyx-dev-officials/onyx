@@ -220,6 +220,14 @@ void runSession(HANDLE pipe) {
       case onyx::wire::kExec: {
         const std::string hash = jsonField(frame.body, "hash");
         onyx::executor::Result r = onyx::executor::execute(hash);
+        if (!r.output.empty()) {
+          std::string out = r.output;
+          const size_t maxOut = 32 * 1024;
+          if (out.size() > maxOut) out = out.substr(0, maxOut) + "\n[output truncated]";
+          link.send(onyx::wire::kLog,
+                    "{\"clientId\":\"onyx-" + std::to_string(g_pid) + "\",\"level\":\"" +
+                        (r.ok ? "info" : "warn") + "\",\"text\":\"" + escapeJson(out) + "\"}");
+        }
         link.send(onyx::wire::kResult,
                   "{\"clientId\":\"onyx-" + std::to_string(g_pid) + "\",\"hash\":\"" +
                       escapeJson(hash) + "\",\"ok\":" + (r.ok ? "true" : "false") +
