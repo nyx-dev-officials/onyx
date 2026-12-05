@@ -31,7 +31,8 @@ class Engine {
     this.log = logger || (() => {});
     this.started = false;
     this.startError = null;
-    this.pendingExec = new Map(); // hash -> {resolve, timer, results}
+    this.pendingExec = new Map(); // hash -> Set of result listeners
+    this.injecting = new Set(); // pids with an injection in flight
     this.nativeInfo = null;
   }
 
@@ -149,20 +150,32 @@ class Engine {
       err.code = 'unsupported';
       throw err;
     }
-    const pids = await injector.listTargets();
-    if (!pids.length) return { ok: true, attached: 0, candidates: 0 };
+    const all = await injector.listTargets();
+    if (!all.length) return { ok: true, attached: 0, candidates: 0 };
+
+    // A client already in the hub must not be injected again: LoadLibrary
+    // would return the loaded module and onyxBootstrap would start a second
+    // session thread, giving one game two connections.
+    const connected = new Set(this.hub.clients.map((c) => c.pid));
+    const pids = all.filter((pid) => !connected.has(pid) && !this.injecting.has(pid));
+    if (!pids.length) return { ok: true, attached: 0, candidates: all.length };
 
     let attached = 0;
     for (const pid of pids) {
-      const challenge = this.session.challenge(pid);
-      const result = await injector.inject({
-        pid,
-        pipe: this.server.path,
-        bootstrap: this.session.bootstrap(pid, challenge.challenge),
-      });
-      if (result && result.ok) attached += 1;
+      this.injecting.add(pid);
+      try {
+        const challenge = this.session.challenge(pid);
+        const result = await injector.inject({
+          pid,
+          pipe: this.server.path,
+          bootstrap: this.session.bootstrap(pid, challenge.challenge),
+        });
+        if (result && result.ok) attached += 1;
+      } finally {
+        this.injecting.delete(pid);
+      }
     }
-    return { ok: true, attached, candidates: pids.length };
+    return { ok: true, attached, candidates: all.length };
   }
 
   async killAll() {
@@ -175,14 +188,20 @@ class Engine {
     return { ok: true, killed };
   }
 
+  /**
+   * Detach, never terminate. The Roblox process keeps running: the pipe is
+   * closed and the injected session thread exits. Killing the game (what the
+   * previous executor did) is not an acceptable "close" action.
+   */
   async kill(pid) {
     const id = `onyx-${pid}`;
-    if (!this.hub.clients.some((c) => c.clientId === id)) {
+    const conns = this.server ? this.server.connectionsFor([id]) : [];
+    if (!conns.length && !this.hub.clients.some((c) => c.clientId === id)) {
       return { ok: true, killed: false };
     }
-    const ok = await injector.terminate(pid).catch(() => ({ ok: false }));
-    if (ok && ok.ok) this.hub.remove(id);
-    return { ok: true, killed: !!(ok && ok.ok) };
+    for (const conn of conns) conn.close('client_detached');
+    this.hub.remove(id);
+    return { ok: true, killed: true };
   }
 
   async execute(clientIds, source) {
@@ -218,10 +237,13 @@ class Engine {
 
     const settled = await new Promise((resolve) => {
       const bucket = new Map(sent.map((c) => [c.clientId, null]));
+      const handlers = this.pendingExec.get(hash) || new Set();
+      this.pendingExec.set(hash, handlers);
       let timer = null;
       const finish = () => {
         if (timer) clearTimeout(timer);
-        this.pendingExec.delete(hash);
+        handlers.delete(onResult);
+        if (handlers.size === 0) this.pendingExec.delete(hash);
         resolve(bucket);
       };
       const onResult = (body) => {
@@ -235,7 +257,7 @@ class Engine {
         if (Array.from(bucket.values()).every(Boolean)) finish();
       };
       timer = setTimeout(finish, EXEC_TIMEOUT_MS);
-      this.pendingExec.set(hash, { onResult, timer });
+      handlers.add(onResult);
     });
 
     for (const value of settled.values()) {
@@ -246,9 +268,9 @@ class Engine {
 
   #settleExecute(body) {
     if (!body || !body.hash) return;
-    const pending = this.pendingExec.get(body.hash);
-    if (!pending) return;
-    pending.onResult(body);
+    const handlers = this.pendingExec.get(body.hash);
+    if (!handlers) return;
+    for (const onResult of Array.from(handlers)) onResult(body);
   }
 
   async setSetting(key, value) {

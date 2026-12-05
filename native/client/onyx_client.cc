@@ -242,20 +242,35 @@ void runSession(HANDLE pipe) {
   link.close();
 }
 
+DWORD WINAPI sessionThread(LPVOID) {
+  runSession(connectPipe(g_bootstrap.pipe));
+  return 0;
+}
+
 }  // namespace
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+// Called by the injector on a second remote thread, with a pointer to the
+// bootstrap block it wrote into this process. DllMain deliberately does
+// nothing with lpReserved: for a dynamically loaded DLL it is not the load
+// parameter, which is the bug that made the first version unload itself.
+extern "C" __declspec(dllexport) DWORD WINAPI onyxBootstrap(LPVOID param) {
+  Bootstrap boot;
+  if (!readBootstrap(param, boot)) return 1;
+  // Copy synchronously: the injector frees `param` as soon as we return.
+  g_bootstrap = boot;
+  // Re-attach after a detach is the same loaded DLL, so the session thread
+  // must be allowed to run again.
+  g_stop.store(false);
+  HANDLE thread = CreateThread(nullptr, 0, sessionThread, nullptr, 0, nullptr);
+  if (!thread) return 2;
+  CloseHandle(thread);
+  return 0;
+}
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_ATTACH) {
     g_self = module;
     DisableThreadLibraryCalls(module);
-    // `reserved` is the remote block address we were loaded with. Read it
-    // synchronously before starting the session thread, because the injector
-    // frees neighbouring allocations once the thread returns.
-    Bootstrap boot;
-    if (!readBootstrap(reserved, boot)) return FALSE;
-    g_bootstrap = boot;
-
-    std::thread(runSession, connectPipe(boot.pipe)).detach();
   } else if (reason == DLL_PROCESS_DETACH) {
     g_stop.store(true);
   }

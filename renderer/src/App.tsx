@@ -469,7 +469,14 @@ function DashboardPage({
               </button>
               <button
                 className="secondary-action"
-                onClick={() => onToast("Workspace is ready in this local preview.")}
+                onClick={async () => {
+                  if (!desktop) {
+                    onToast("Folder access needs the desktop app.");
+                    return;
+                  }
+                  const opened = await desktop.openWorkspaceDir();
+                  onToast(opened.ok ? "Opened the workspace folder." : "Could not open the workspace folder.");
+                }}
                 type="button"
               >
                 <Icon name="folder" size={15} />
@@ -501,7 +508,15 @@ type ExecutorPageProps = {
 };
 
 function ExecutorPage({ value, onChange, onSave, onPreview, autoexec, onAutoexec }: ExecutorPageProps) {
-  const lineCount = Math.max(value.split("\n").length, 12);
+  const lineCount = Math.max(value.split("\n").length, 1);
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const [caret, setCaret] = useState({ line: 1, column: 1 });
+
+  const syncCaret = (el: HTMLTextAreaElement) => {
+    const before = el.value.slice(0, el.selectionStart ?? 0);
+    const lines = before.split("\n");
+    setCaret({ line: lines.length, column: (lines[lines.length - 1]?.length ?? 0) + 1 });
+  };
 
   return (
     <div className="inner-page executor-page">
@@ -512,13 +527,13 @@ function ExecutorPage({ value, onChange, onSave, onPreview, autoexec, onAutoexec
           <span className="unsaved-mark">*</span>
         </div>
         <div className="toolbar-actions">
-          <span className="language-label">LUA <span>/</span> LOCAL DRAFT</span>
+          <span className="language-label">LUAU <span>/</span> LOCAL DRAFT</span>
           <button className="outline-button" onClick={onSave} type="button"><Icon name="save" size={14} /> Save draft</button>
         </div>
       </div>
 
       <div className="executor-layout">
-        <section className="editor-panel" aria-label="Local editor">
+        <section className="editor-panel" aria-label="Script editor">
           <div className="editor-panel-heading">
             <div>
               <span className="section-kicker">Scratchpad</span>
@@ -527,34 +542,58 @@ function ExecutorPage({ value, onChange, onSave, onPreview, autoexec, onAutoexec
             <div className="editor-health"><StatusDot /> Local draft</div>
           </div>
           <div className="code-editor">
-            <div className="line-numbers" aria-hidden="true">
+            <div className="line-numbers" aria-hidden="true" ref={gutterRef}>
               {Array.from({ length: lineCount }, (_, index) => <span key={index}>{String(index + 1).padStart(2, "0")}</span>)}
             </div>
             <textarea
-              aria-label="Lua draft editor"
+              aria-label="Luau script editor"
               autoCapitalize="off"
               autoComplete="off"
               autoCorrect="off"
               spellCheck={false}
               value={value}
-              onChange={(event) => onChange(event.target.value)}
+              onClick={(event) => syncCaret(event.currentTarget)}
+              onChange={(event) => {
+                onChange(event.target.value);
+                syncCaret(event.currentTarget);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Tab" && !event.shiftKey) {
+                  event.preventDefault();
+                  const el = event.currentTarget;
+                  const start = el.selectionStart;
+                  const end = el.selectionEnd;
+                  onChange(`${value.slice(0, start)}  ${value.slice(end)}`);
+                  window.requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = start + 2;
+                  });
+                } else if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  onPreview();
+                }
+              }}
+              onKeyUp={(event) => syncCaret(event.currentTarget)}
+              onScroll={(event) => {
+                if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+              }}
+              onSelect={(event) => syncCaret(event.currentTarget)}
             />
           </div>
           <div className="editor-statusline">
-            <span>Ln {value.split("\n").length}, Col 1</span>
-            <span><StatusDot /> Preview mode</span>
+            <span>Ln {caret.line}, Col {caret.column}</span>
+            <span><StatusDot /> Ready to run</span>
           </div>
         </section>
 
         <aside className="executor-aside">
           <section className="preview-block">
             <div className="preview-icon"><Icon name="play" size={17} /></div>
-            <div className="section-kicker">Local only</div>
-            <h2>Preview your draft</h2>
-            <p>Keep an idea close, make a quick edit, and save it for later. This interface preview does not run scripts.</p>
+            <div className="section-kicker">Attached clients</div>
+            <h2>Run your script</h2>
+            <p>Sends this source once over the local pipe, then executes it on every attached client. Ctrl+Enter runs it too.</p>
             <button className="primary-action preview-action" onClick={onPreview} type="button">
               <Icon name="play" size={15} />
-              <span>Run preview</span>
+              <span>Execute script</span>
               <Icon name="arrow" size={14} className="action-arrow" />
             </button>
           </section>
@@ -739,7 +778,7 @@ function ClientManagerPage({ clients, selectedClient, onSelectClient, onKill, on
               onClick={() => onKill(Number(activeClient.pid))}
               type="button"
             >
-              <Icon name="close" size={14} /> Close client
+              <Icon name="close" size={14} /> Detach client
             </button>
           ) : (
             <button className="outline-button detail-button" onClick={() => onToast("No client attached.")} type="button">
@@ -756,13 +795,14 @@ type SettingsPageProps = {
   autoAttach: boolean;
   autoexec: boolean;
   reducedMotion: boolean;
+  version: string;
   onAutoAttach: () => void;
   onAutoexec: () => void;
   onReducedMotion: () => void;
   onToast: (message: string) => void;
 };
 
-function SettingsPage({ autoAttach, autoexec, reducedMotion, onAutoAttach, onAutoexec, onReducedMotion, onToast }: SettingsPageProps) {
+function SettingsPage({ autoAttach, autoexec, reducedMotion, version, onAutoAttach, onAutoexec, onReducedMotion, onToast }: SettingsPageProps) {
   const [restoreSession, setRestoreSession] = useState(true);
 
   return (
@@ -799,7 +839,7 @@ function SettingsPage({ autoAttach, autoexec, reducedMotion, onAutoAttach, onAut
 
       <section className="about-strip">
         <div className="about-logo">oNy<span>X</span></div>
-        <div className="about-copy"><strong>Version 1.3.65</strong><span>Build is up to date / Local preview</span></div>
+        <div className="about-copy"><strong>oNyX {version}</strong><span>{desktop ? "Desktop build" : "Browser preview"}</span></div>
         <button className="text-link" onClick={() => onToast("You're already looking at the latest build.")} type="button">Check for updates <Icon name="arrow" size={13} /></button>
       </section>
     </div>
@@ -854,6 +894,31 @@ export default function App() {
       attachedClients: attached,
     });
   }, [engineClients]);
+
+  // Auto-attach is a real loop: inject silently, let the hub notice new
+  // clients. The engine skips pids already connected or mid-injection.
+  useEffect(() => {
+    if (!autoAttach) return;
+    let alive = true;
+    const tick = () => {
+      if (alive) engine.attach().catch(() => {});
+    };
+    tick();
+    const id = window.setInterval(tick, 8000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [autoAttach, engine]);
+
+  useEffect(() => {
+    engine.setSetting("AutoAttach", autoAttach).catch(() => {});
+  }, [autoAttach, engine]);
+
+  useEffect(() => {
+    engine.setSetting("Autoexec", autoexec).catch(() => {});
+  }, [autoexec, engine]);
+
   const [editorValue, setEditorValue] = useState(() => {
     try {
       return window.localStorage.getItem("onyx-local-draft") ?? '-- A little space for your next idea.\n\nprint("Hello from oNyX")';
@@ -920,7 +985,7 @@ export default function App() {
   const handleKill = useCallback(
     async (pid: number) => {
       const result = await engine.kill(pid).catch(() => ({ ok: false, killed: false }));
-      showToast(result.killed ? `Closed client ${pid}.` : `Client ${pid} was already gone.`);
+      showToast(result.killed ? `Detached client ${pid}. Roblox keeps running.` : `Client ${pid} was already detached.`);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [engine],
@@ -1050,6 +1115,7 @@ export default function App() {
                 autoAttach={autoAttach}
                 autoexec={autoexec}
                 reducedMotion={reducedMotion}
+                version={engineVersion}
                 onAutoAttach={toggleAutoAttach}
                 onAutoexec={toggleAutoexec}
                 onReducedMotion={() => setReducedMotion((current) => !current)}

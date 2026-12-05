@@ -56,7 +56,7 @@ export class IpcEngine implements Engine {
     return Array.isArray(rows) ? rows : [];
   }
 
-  async setSetting(key: "AutoAttach" | "DiscordRPC", value: boolean): Promise<void> {
+  async setSetting(key: "AutoAttach" | "Autoexec" | "DiscordRPC", value: boolean): Promise<void> {
     await this.bridge.invoke("engine:setSetting", { key, value });
   }
 

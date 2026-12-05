@@ -15,6 +15,7 @@ const { MSG, ProtocolError, FrameDecoder, encodeFrame } = require('./protocol');
 
 const IDLE_TIMEOUT_MS = 30_000; // no traffic from a peer for this long -> drop
 const HANDSHAKE_TIMEOUT_MS = 5_000; // HELLO must arrive within this
+const HEARTBEAT_MS = 10_000; // keep-alive PING so an idle game is not dropped
 
 class Connection extends EventEmitter {
   #socket;
@@ -24,6 +25,7 @@ class Connection extends EventEmitter {
   #lastSeqIn = -1;
   #idleTimer;
   #handshakeTimer;
+  #heartbeatTimer;
   #closed = false;
 
   constructor({ socket, session, remotePid = null }) {
@@ -148,6 +150,7 @@ class Connection extends EventEmitter {
       version: typeof body.version === 'string' ? body.version.slice(0, 64) : null,
       robuxVersion: typeof body.clientVersion === 'string' ? body.clientVersion.slice(0, 64) : null,
     });
+    this.#heartbeatTimer = setInterval(() => this.send(MSG.PING, {}), HEARTBEAT_MS);
     this.emit('ready', { pid, clientId: this.clientId, version: body.version || null });
   }
 
@@ -195,11 +198,16 @@ class Connection extends EventEmitter {
     this.#closed = true;
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     if (this.#handshakeTimer) clearTimeout(this.#handshakeTimer);
+    if (this.#heartbeatTimer) clearInterval(this.#heartbeatTimer);
     this.#idleTimer = null;
     this.#handshakeTimer = null;
+    this.#heartbeatTimer = null;
     this.state = 'closed';
     try {
-      if (reason !== 'socket_closed') this.send(MSG.BYE, {});
+      // send() refuses once #closed is set, so write the farewell by hand.
+      if (reason !== 'socket_closed' && this.#socket.writable) {
+        this.#socket.write(encodeFrame(MSG.BYE, this.#seqOut++, {}));
+      }
     } catch (_) {}
     try {
       this.#socket.destroy();

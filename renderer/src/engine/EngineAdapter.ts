@@ -75,7 +75,7 @@ export interface Engine {
   killAll(): Promise<{ ok: boolean; killed: boolean }>;
   execute(clientIds: string[], source: string): Promise<ExecResult[]>;
   subscribeLogs(fn: (entry: LogEntry) => void): () => void;
-  setSetting(key: "AutoAttach" | "DiscordRPC", value: boolean): Promise<void>;
+  setSetting(key: "AutoAttach" | "Autoexec" | "DiscordRPC", value: boolean): Promise<void>;
   searchScripts(query?: string): Promise<LibraryScript[]>;
   getWorkspace(): Promise<Workspace>;
   saveWorkspace(workspace: Workspace): Promise<boolean>;

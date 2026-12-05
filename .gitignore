@@ -3,6 +3,7 @@ renderer/dist/
 release/
 native/build/
 native/client/build/
+native/.headers/
 *.node
 *.dll
 *.exe

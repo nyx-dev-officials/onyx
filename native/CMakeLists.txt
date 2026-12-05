@@ -10,27 +10,39 @@ project(onyx_core CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Point at a Node headers directory that contains node_api.h and node_api.lib
-# (node-gyp installs one). Without it the addon cannot be built.
+# Point at a Node headers directory that contains node_api.h (node-gyp installs
+# one, as does scripts/build-native.js). The import library is passed in
+# separately because node.lib lives in win-x64, not next to the headers.
 if(NOT NODE_INCLUDE_DIR)
-  message(FATAL_ERROR "pass -DNODE_INCLUDE_DIR=<dir with node_api.h + node_api.lib>")
+  message(FATAL_ERROR "pass -DNODE_INCLUDE_DIR=<dir containing node_api.h>")
 endif()
 if(NOT EXISTS "${NODE_INCLUDE_DIR}/node_api.h")
   message(FATAL_ERROR "node_api.h not found in ${NODE_INCLUDE_DIR}")
 endif()
 
-# The import library is either node_api.lib or node.lib, depending on how the
-# headers were installed. Accept both.
-set(NAPI_LIB "")
-foreach(candidate "${NODE_INCLUDE_DIR}/node_api.lib" "${NODE_INCLUDE_DIR}/../node_api.lib"
-                  "${NODE_INCLUDE_DIR}/node.lib" "${NODE_INCLUDE_DIR}/../node.lib")
-  if(NAPI_LIB STREQUAL "" AND EXISTS "${candidate}")
-    set(NAPI_LIB "${candidate}")
+set(NAPI_LIB "${NODE_LIB}")
+if(NOT NAPI_LIB)
+  # Fallback for a manually configured build: accept node_api.lib or node.lib
+  # next to the headers or anywhere in the version root (win-x64/node.lib).
+  foreach(candidate "${NODE_INCLUDE_DIR}/node_api.lib" "${NODE_INCLUDE_DIR}/../node_api.lib"
+                    "${NODE_INCLUDE_DIR}/node.lib" "${NODE_INCLUDE_DIR}/../node.lib"
+                    "${NODE_INCLUDE_DIR}/../../win-x64/node.lib"
+                    "${NODE_INCLUDE_DIR}/../win-x64/node.lib")
+    if(NOT NAPI_LIB AND EXISTS "${candidate}")
+      set(NAPI_LIB "${candidate}")
+    endif()
+  endforeach()
+  if(NOT NAPI_LIB)
+    file(GLOB_RECURSE _napi_probe "${NODE_INCLUDE_DIR}/../*.lib")
+    foreach(candidate ${_napi_probe})
+      if(NOT NAPI_LIB AND candidate MATCHES "[/\\\\]node(_api)?\\.lib$")
+        set(NAPI_LIB "${candidate}")
+      endif()
+    endforeach()
   endif()
-endforeach()
-if(NAPI_LIB STREQUAL "")
-  file(GLOB _napi_probe "${NODE_INCLUDE_DIR}/*.lib" "${NODE_INCLUDE_DIR}/../*.lib")
-  message(FATAL_ERROR "no node_api.lib/node.lib in ${NODE_INCLUDE_DIR} (found: ${_napi_probe})")
+endif()
+if(NOT NAPI_LIB OR NOT EXISTS "${NAPI_LIB}")
+  message(FATAL_ERROR "N-API import library not found (pass -DNODE_LIB=<path to node.lib>)")
 endif()
 message(STATUS "onyx: N-API import library ${NAPI_LIB}")
 

@@ -1,6 +1,15 @@
 'use strict';
 
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  Notification,
+  ipcMain,
+  nativeImage,
+  shell,
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -17,6 +26,19 @@ let isQuitting = false;
 let minimizeToTray = true;
 let debugConsole = false;
 let trayNoticeShown = false;
+
+// 32px mint ring, embedded so the tray exists even without a packaged .ico.
+// Without a tray, hiding the window on close would strand the process.
+const TRAY_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAALbSURBVFhH1Zc/aBRREMZT+gfhEIUoSFIEQQmYQiGiYASLpDpBQUVRISAnIgYFPQQ50d27EBDRxjRaCKJF4PZtBLEKVtdpJRYWy66FpeWVK9+73WXvm/d27y4qOPArbt/szLx582Zux8b+V3ECNdv6sT6Xh3X+qKwE78ed0Ku5of+hGflxAR039OqtoD3JNkaSRtCuuKF62IxU1+CskFa0/gKBs82BBWltRv4vNjwcqutG3nm2XSpOqK6OsmsbyCL7sErPuTTC3PCfxNfWluPbn1bFmgk38p+yLyG9tJt3/uj7Wlx1avFM9US8Y2cl3rp9Wx+7J/bqdejxuykoZPaZCQrGduZ3Oy/jycMHhVMTe/ZPxOee3RE2eqiuE7Rn2LcWpEi+4Os0V8Z3CUdlzF0/K2xpQtVm38nuZeoX3zwWhlOQ8gMnj+gd81oKjoRtApEFNA9WAqa0H1+sisK7//l1PHtpQeiiVnB8bBc9oi8AdDBWuvLqgTB4ZuWmMJYHN4MLFEXLem6kfmbO0e1YAfDuTYZMIO3pO1PHDukaYh2QHQMGCy82vr4Tu7/18bkwYgPBIoP8PE/WId3IP82LOOO8833TU8LApgnVUi8DoVfjRaQtHwCqnXU2S9aekQpevLha/wcBeHUdQDL1+hZxdfIBoLKLWuwoYOboAJIWLBS4wdjb62ig+JOLqAsxYAW0Us5C2U3A7Zm/d1k8l6huI9jYkg9AzAE446aC9mvLBPTTrJUGwfMATUEoRb52lg8gBU0KTgAaz/T8URFsUR/A1e8LAIKoWBHwUQwKgmJbCV/YtxZbFlD9GEDsoAjo226Ncfep2KYiQHdEi2VneVADthEMxBQ0STP03/KLHAimIs7/1NIFHRR+84g20OmrfJtAqSyIEehg6rKvQul9kAhDQ4O0D7RzkyRteoONDob6Vlhww4ge2fpY5P9GBt+PWZ//G4Ks4LbgiPLg+bCp/g1P4J0Lh8C9+QAAAABJRU5ErkJggg==';
+
+function trayIcon() {
+  const ico = path.join(__dirname, '..', 'renderer', 'build', 'icon.ico');
+  if (fs.existsSync(ico)) return ico;
+  return nativeImage
+    .createFromDataURL(`data:image/png;base64,${TRAY_PNG}`)
+    .resize({ width: 16, height: 16 });
+}
 
 /** Settings live on disk so the core and the shell agree on startup flags. */
 function settingsFile() {
@@ -122,6 +144,9 @@ function createWindow() {
     }
   });
 
+  mainWindow.on('maximize', () => send('window:maximize-change', true));
+  mainWindow.on('unmaximize', () => send('window:maximize-change', false));
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -139,9 +164,7 @@ function showWindow() {
 
 function createTray() {
   try {
-    const iconPath = path.join(__dirname, '..', 'renderer', 'build', 'icon.ico');
-    if (!fs.existsSync(iconPath)) return;
-    tray = new Tray(iconPath);
+    tray = new Tray(trayIcon());
     tray.setToolTip('oNyX');
     tray.setContextMenu(
       Menu.buildFromTemplate([
@@ -157,7 +180,11 @@ function createTray() {
       ])
     );
     tray.on('click', showWindow);
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    tray = null;
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------ IPC: core
@@ -371,7 +398,9 @@ if (!gotLock) {
     registerEngineIpc();
     registerWindowIpc();
     createWindow();
-    createTray();
+    // If the tray cannot be created, closing the window must quit: there would
+    // be no way back to a hidden app.
+    if (!createTray()) minimizeToTray = false;
     openDevConsole();
 
     app.on('activate', () => {

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace onyx::wire {
@@ -53,8 +54,8 @@ inline uint32_t getU32(const uint8_t* p) {
 }
 
 // readAll is supplied by the caller so this header stays free of Win32.
-template <typename Reader>
-inline bool readFrame(HANDLE, Reader readAll, Frame& out) {
+template <typename Handle, typename Reader>
+inline bool readFrame(Handle, Reader readAll, Frame& out) {
   uint8_t header[kHeaderBytes];
   if (!readAll(nullptr, header, kHeaderBytes)) return false;
   const uint32_t len = getU32(header);

@@ -92,16 +92,6 @@ const injector = {
     }
   },
 
-  async terminate(pid) {
-    const a = load();
-    if (!a) return unavailable();
-    try {
-      return a.terminate(pid) || { ok: false };
-    } catch (err) {
-      return { ok: false, reason: err.message };
-    }
-  },
-
   async setSetting(key, value) {
     const a = load();
     if (!a || typeof a.setSetting !== 'function') return;
