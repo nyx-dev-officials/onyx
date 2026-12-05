@@ -19,7 +19,9 @@ jobs:
       - run: node core/__tests__/pipe.integration.js
       - working-directory: renderer
         run: npm run build
-      - run: npm run build:native
+      - name: Fetch Node headers
+        run: npx --yes node-gyp@11 install --install-dir "${{ runner.temp }}/node-headers"
+      - run: npm run build:native -- -DNODE_INCLUDE_DIR="${{ runner.temp }}/node-headers/include/node"
       - run: |
           cmake -S native/client -B native/client/build -A x64
           cmake --build native/client/build --config Release --parallel
