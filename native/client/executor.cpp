@@ -127,7 +127,7 @@ int l_setfenv(lua_State* L) {
 }
 
 void setGlobalFn(lua_State* L, const char* name, lua_CFunction fn) {
-  lua_pushcfunction(L, name, fn);
+  lua_pushcfunction(L, fn, name);
   lua_setglobal(L, name);
 }
 
@@ -146,11 +146,11 @@ bool buildVM() {
   setGlobalFn(L, "setfenv", l_setfenv);
 
   lua_newtable(L);
-  lua_pushcfunction(L, "task.spawn", l_task_call); lua_setfield(L, -2, "spawn");
-  lua_pushcfunction(L, "task.defer", l_task_call); lua_setfield(L, -2, "defer");
-  lua_pushcfunction(L, "task.delay", l_task_call); lua_setfield(L, -2, "delay");
-  lua_pushcfunction(L, "task.wait", l_task_wait);  lua_setfield(L, -2, "wait");
-  lua_pushcfunction(L, "task.cancel", l_task_nop);  lua_setfield(L, -2, "cancel");
+  lua_pushcfunction(L, l_task_call, "task.spawn"); lua_setfield(L, -2, "spawn");
+  lua_pushcfunction(L, l_task_call, "task.defer"); lua_setfield(L, -2, "defer");
+  lua_pushcfunction(L, l_task_call, "task.delay"); lua_setfield(L, -2, "delay");
+  lua_pushcfunction(L, l_task_wait, "task.wait");  lua_setfield(L, -2, "wait");
+  lua_pushcfunction(L, l_task_nop, "task.cancel");  lua_setfield(L, -2, "cancel");
   lua_setglobal(L, "task");
 
   lua_callbacks(L)->interrupt = onInterrupt;

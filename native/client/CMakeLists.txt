@@ -48,21 +48,11 @@ target_compile_definitions(onyx_client PRIVATE
 # Static CRT: the injected module must not depend on a redistributable that may
 # or may not be present inside the host process.
 set_property(TARGET onyx_client PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-if(TARGET Luau.VM)
-  set_property(TARGET Luau.VM PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
-if(TARGET Luau.Compiler)
-  set_property(TARGET Luau.Compiler PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
-if(TARGET Luau.Ast)
-  set_property(TARGET Luau.Ast PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
-if(TARGET Luau.Common)
-  set_property(TARGET Luau.Common PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
-if(TARGET Luau.CodeGen)
-  set_property(TARGET Luau.CodeGen PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-endif()
+foreach(_t Luau.VM Luau.Compiler Luau.Ast Luau.Common Luau.CodeGen Luau.Config Luau.EqSat)
+  if(TARGET ${_t})
+    set_property(TARGET ${_t} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  endif()
+endforeach()
 
 target_link_libraries(onyx_client PRIVATE
   Luau.Compiler
