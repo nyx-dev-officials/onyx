@@ -11,12 +11,21 @@ project(onyx_core CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Node ships its own headers next to the executable (node_api.h, js_native_api.h).
+find_path(NODE_INCLUDE_DIR node_api.h
+  HINTS ENV NODE_INCLUDE
+  PATHS "$ENV{ProgramFiles}/nodejs/include/node" "$ENV{ProgramFiles}/nodejs" C:/hostedtoolcache/windows/node/*/x64/include/node
+  NO_DEFAULT_PATH)
+if(NOT NODE_INCLUDE_DIR)
+  message(FATAL_ERROR "node_api.h not found; set -DNODE_INCLUDE_DIR=<node>/include/node")
+endif()
+
 add_library(onyx_core SHARED src/onyx_core.cc)
 
 target_include_directories(onyx_core PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_SOURCE_DIR}/../node_modules/node-addon-api
-  ${CMAKE_SOURCE_DIR}/../node_modules/node-addon-api/../node-api-headers/include
+  ${NODE_INCLUDE_DIR}
 )
 
 target_compile_definitions(onyx_core PRIVATE

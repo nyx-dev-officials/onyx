@@ -20,6 +20,8 @@ jobs:
       - working-directory: renderer
         run: npm run build
       - run: npm run build:native
+        env:
+          NODE_INCLUDE: ${{ runner.tool_cache }}/windows/node/22*/x64/include/node
       - run: |
           cmake -S native/client -B native/client/build -A x64
           cmake --build native/client/build --config Release --parallel
