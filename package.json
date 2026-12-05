@@ -9,7 +9,7 @@
     "start": "electron .",
     "dev:renderer": "npm --prefix renderer run dev",
     "build:renderer": "npm --prefix renderer run build",
-    "build:native": "node-gyp rebuild --directory native",
+    "build:native": "cmake -S native -B native/build -A x64 && cmake --build native/build --config Release",
     "build:client": "cmake -S native/client -B native/client/build -A x64 && cmake --build native/client/build --config Release",
     "test:core": "node core/__tests__/pipe.integration.js",
     "dist": "npm run build:renderer && npx electron-builder --win --x64 --publish never"
@@ -17,8 +17,7 @@
   "devDependencies": {
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8",
-    "node-addon-api": "^8.3.0",
-    "node-gyp": "^11.4.2"
+    "node-addon-api": "^8.3.0"
   },
   "build": {
     "appId": "dev.onyx.launcher",

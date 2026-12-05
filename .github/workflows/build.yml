@@ -19,7 +19,7 @@ jobs:
       - run: node core/__tests__/pipe.integration.js
       - working-directory: renderer
         run: npm run build
-      - run: npx node-gyp rebuild --directory native
+      - run: npm run build:native
       - run: |
           cmake -S native/client -B native/client/build -A x64
           cmake --build native/client/build --config Release --parallel
