@@ -33,6 +33,7 @@ class Engine {
     this.startError = null;
     this.pendingExec = new Map(); // hash -> Set of result listeners
     this.injecting = new Set(); // pids with an injection in flight
+    this.attaching = false; // an attach pass is running
     this.nativeInfo = null;
   }
 
@@ -149,6 +150,19 @@ class Engine {
   }
 
   async attach() {
+    // Auto-attach ticks every few seconds; a second pass must not start a
+    // native injection on top of a running one, because the injector is
+    // synchronous and that would block the main process twice over.
+    if (this.attaching) return { ok: true, attached: 0, candidates: 0, skipped: true };
+    this.attaching = true;
+    try {
+      return await this.#attachOnce();
+    } finally {
+      this.attaching = false;
+    }
+  }
+
+  async #attachOnce() {
     if (!this.started) {
       const err = new Error('core not started');
       err.code = 'not_initialized';

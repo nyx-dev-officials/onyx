@@ -63,6 +63,7 @@ contextBridge.exposeInMainWorld('onyxWindow', {
   openWorkspaceDir: () => ipcRenderer.invoke('window:open-workspace'),
   openAutoexecDir: () => ipcRenderer.invoke('window:open-autoexec'),
   restartApp: () => ipcRenderer.send('window:restart'),
+  reportError: (payload) => ipcRenderer.send('window:renderer-error', payload),
   onMaximizeChange: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const wrapped = (_event, value) => cb(!!value);

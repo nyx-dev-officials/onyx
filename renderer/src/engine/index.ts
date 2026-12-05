@@ -31,6 +31,7 @@ declare global {
       openWorkspaceDir: () => Promise<{ ok: boolean }>;
       openAutoexecDir: () => Promise<{ ok: boolean }>;
       restartApp: () => void;
+      reportError?: (payload: { message: string; detail?: string }) => void;
       onMaximizeChange: (cb: (m: boolean) => void) => void;
     };
   }

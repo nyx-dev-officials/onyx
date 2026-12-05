@@ -44,6 +44,16 @@ process.on('unhandledRejection', (reason) => {
   startupLog(`unhandled rejection: ${(reason && reason.stack) || reason}`);
 });
 
+// A renderer that keeps dying is usually a GPU/driver problem. Such a build
+// recorded it, so the next launch runs without hardware acceleration instead of
+// crashing the same way again.
+try {
+  if (readBridgeSettings().softwareRendering) {
+    app.disableHardwareAcceleration();
+    startupLog('hardware acceleration disabled (softwareRendering setting)');
+  }
+} catch (_) {}
+
 let mainWindow = null;
 let tray = null;
 let engine = null;
@@ -140,6 +150,37 @@ function createWindow() {
     }
   }, 4000);
   mainWindow.once('ready-to-show', () => clearTimeout(revealTimer));
+
+  // Everything the renderer does wrong lands in the log. Without this a black
+  // window is indistinguishable from a hung one.
+  let rendererFaults = 0;
+  let lastRendererFaultAt = 0;
+
+  mainWindow.webContents.on('console-message', (_event, level, message) => {
+    if (level >= 2) startupLog(`renderer console(${level}): ${String(message).slice(0, 500)}`);
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => startupLog('renderer loaded'));
+  mainWindow.webContents.on('unresponsive', () => startupLog('window became unresponsive'));
+  mainWindow.webContents.on('responsive', () => startupLog('window responsive again'));
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    const now = Date.now();
+    rendererFaults = now - lastRendererFaultAt < 60_000 ? rendererFaults + 1 : 1;
+    lastRendererFaultAt = now;
+    startupLog(`renderer gone: ${details.reason} (exit ${details.exitCode})`);
+    if (isQuitting || !mainWindow) return;
+    if (rendererFaults <= 2) {
+      startupLog('reloading the interface after a renderer crash');
+      mainWindow.webContents.reload();
+      return;
+    }
+    startupLog('renderer crashed repeatedly; restarting without hardware acceleration');
+    writeBridgeSettings({ ...readBridgeSettings(), softwareRendering: true });
+    isQuitting = true;
+    app.relaunch();
+    app.exit(0);
+  });
 
   mainWindow.webContents.on('did-fail-load', (_event, code, description, url) => {
     startupLog(`renderer failed to load (${code} ${description}) ${url}`);
@@ -403,6 +444,11 @@ function registerWindowIpc() {
     } catch (_) {}
     const result = await shell.openPath(dir);
     return { ok: result === '' };
+  });
+  ipcMain.on('window:renderer-error', (_event, payload) => {
+    const message = payload && payload.message ? String(payload.message) : 'renderer error';
+    const detail = payload && payload.detail ? String(payload.detail).slice(0, 800) : '';
+    startupLog(`renderer error: ${message}${detail ? ` | ${detail}` : ''}`);
   });
   ipcMain.on('window:restart', () => {
     isQuitting = true;
