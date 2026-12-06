@@ -175,7 +175,15 @@ class Engine {
       throw err;
     }
     const all = await injector.listTargets();
-    if (!all.length) return { ok: true, attached: 0, candidates: 0 };
+    this.log('info', `attach scan: ${all.length} roblox target(s)${all.length ? ` [${all.join(', ')}]` : ''}`);
+    if (!all.length) {
+      return {
+        ok: false,
+        attached: 0,
+        candidates: 0,
+        error: 'No Roblox process found. Start RobloxPlayerBeta.exe, then press Attach.',
+      };
+    }
 
     // A client already in the hub must not be injected again: LoadLibrary
     // would return the loaded module and onyxBootstrap would start a second
@@ -185,6 +193,7 @@ class Engine {
     if (!pids.length) return { ok: true, attached: 0, candidates: all.length };
 
     let attached = 0;
+    let failure = null;
     for (const pid of pids) {
       this.injecting.add(pid);
       try {
@@ -194,12 +203,51 @@ class Engine {
           pipe: this.server.path,
           bootstrap: this.session.bootstrap(pid, challenge.challenge),
         });
-        if (result && result.ok) attached += 1;
+        if (result && result.ok) {
+          // Success is the handshake, not the injector's return: the injected
+          // side must connect back and complete HELLO before we call it attached.
+          const handshake = await this.#waitForHandshake(pid, 5000);
+          if (handshake) {
+            attached += 1;
+            this.log('info', `handshake confirmed for pid ${pid}`);
+          } else {
+            const detail = 'injector returned ok but no handshake was observed within 5s';
+            this.log('error', `attach to pid ${pid} incomplete: ${detail}`);
+            if (!failure) failure = { pid, detail };
+          }
+        } else {
+          // The native side knows exactly which Win32 call failed; dropping it
+          // makes attach look like "nothing happened".
+          const detail = [result && result.error, result && result.reason]
+            .filter(Boolean)
+            .join(': ');
+          this.log('error', `inject into pid ${pid} failed: ${detail || 'unknown'}`);
+          if (!failure) failure = { pid, detail: detail || 'unknown' };
+        }
       } finally {
         this.injecting.delete(pid);
       }
     }
+    // Candidates on disk but none attached is a failure, not "no clients":
+    // reporting ok here told the user the game was not running.
+    if (!attached && failure) {
+      return {
+        ok: false,
+        attached: 0,
+        candidates: all.length,
+        error: `Roblox is running (pid ${failure.pid}) but injection failed: ${failure.detail}`,
+      };
+    }
     return { ok: true, attached, candidates: all.length };
+  }
+
+  async #waitForHandshake(pid, timeoutMs) {
+    const deadline = Date.now() + Math.max(0, timeoutMs || 0);
+    while (Date.now() < deadline) {
+      if (this.hub.clients.some((c) => c.pid === pid)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    return this.hub.clients.some((c) => c.pid === pid);
   }
 
   async killAll() {

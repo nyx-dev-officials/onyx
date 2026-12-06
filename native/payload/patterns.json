@@ -1,0 +1,6 @@
+﻿{
+  "schema": 1,
+  "note": "Versioned attach patterns. No match => attach fails closed (never guesses). Add a verified entry per Roblox client version.",
+  "default": null,
+  "versions": {}
+}
